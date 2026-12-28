@@ -1,6 +1,8 @@
 package com.thenex.nex_music
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -36,6 +38,9 @@ class MainActivity : AudioServiceActivity() {
 
     /** A widget action that has not reached Dart yet. */
     private var pendingAction: String? = null
+
+    /** Dart's requestMusicFolder call, answered when the permission dialog closes. */
+    private var pendingMusicFolder: MethodChannel.Result? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         NexPhone.createChannels(applicationContext)
@@ -170,6 +175,7 @@ class MainActivity : AudioServiceActivity() {
                         pendingAction = null
                     }
                     "pickMedia" -> pickMedia(result)
+                    "requestMusicFolder" -> requestMusicFolder(result)
                     else -> NexPhone.handle(applicationContext, call, result)
                 }
             }
@@ -203,7 +209,29 @@ class MainActivity : AudioServiceActivity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode,permissions,grantResults)
+        if (requestCode == MUSIC_FOLDER_REQUEST) {
+            pendingMusicFolder?.success(grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
+            pendingMusicFolder = null
+            return
+        }
         musicFeatures?.permissions(requestCode,grantResults)
+    }
+
+    /**
+     * Android 10 and older need storage permission before downloads can be
+     * saved in Music/nexMusic; newer versions answer true at once.
+     */
+    private fun requestMusicFolder(result: MethodChannel.Result) {
+        if (MusicFolder.ready(this)) {
+            result.success(true)
+            return
+        }
+        if (pendingMusicFolder != null) {
+            result.success(false)
+            return
+        }
+        pendingMusicFolder = result
+        requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), MUSIC_FOLDER_REQUEST)
     }
 
     /**
@@ -622,6 +650,7 @@ class MainActivity : AudioServiceActivity() {
         /** Splash hand-off to the first frame: quick, without a cut. */
         const val SPLASH_FADE_MS = 150L
         const val PICK_MEDIA_REQUEST = 4242
+        const val MUSIC_FOLDER_REQUEST = 7005
         const val CODEC_TIMEOUT_US = 10_000L
         const val PCM_CHUNK_BYTES = 16 * 1024
 

@@ -385,6 +385,23 @@ class _ArtistAlbumScreenState extends State<ArtistAlbumScreen> {
   int page = 0, request = 0;
   String? error;
 
+  /// The JioSaavn album this album screen lists; '' when none was found and
+  /// the screen searches by name instead. Null until it has been looked up.
+  String? _albumId;
+
+  /// A JioSaavn song keeps its own album id. Any other song, or a film named
+  /// in a song title, finds the film's album by name.
+  Future<String?> _findAlbumId(MusicController music, Song seed) async {
+    if (seed.providerId == 'jiosaavn' && seed.albumId.isNotEmpty) {
+      return seed.albumId;
+    }
+    try {
+      return await music.catalog.findAlbumId(seed.album) ?? '';
+    } catch (_) {
+      return null; // Looked up again on retry.
+    }
+  }
+
   List<Song> _appendTracks(Iterable<Song> songs) {
     final added = <Song>[];
     for (final song in songs) {
@@ -462,13 +479,15 @@ class _ArtistAlbumScreenState extends State<ArtistAlbumScreen> {
     }
 
     try {
+      if (widget.album && !seed.isLocal && _albumId == null) {
+        _albumId = await _findAlbumId(music, seed);
+      }
       while (mounted && generation == request && account == music.personal) {
+        final albumId = _albumId ?? '';
         final result = seed.isLocal
             ? const MusicFeedResult([])
-            : widget.album &&
-                  seed.albumId.isNotEmpty &&
-                  seed.providerId == 'jiosaavn'
-            ? MusicFeedResult(await music.catalog.album(seed))
+            : widget.album && albumId.isNotEmpty
+            ? MusicFeedResult(await music.catalog.albumById(albumId))
             : await _artistPage(music, seed, nextPage, onUpdate: publish);
         if (!mounted || generation != request || account != music.personal) {
           return;

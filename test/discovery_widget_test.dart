@@ -19,7 +19,7 @@ Song track(String provider, String id, {String kind = 'audio'}) => Song(
 );
 
 void main() {
-  testWidgets('five tabs remain and Stream combines both catalogues', (
+  testWidgets('five tabs remain and Stream lists only JioSaavn songs', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(360, 780);
@@ -50,13 +50,13 @@ void main() {
     await tester.tap(find.text('Never Played').first);
     await tester.pumpAndSettle();
     expect(find.text('Saavn pick'), findsWidgets);
-    expect(find.text('YouTube pick'), findsWidgets);
+    expect(find.text('YouTube pick'), findsNothing);
     await tester.pageBack();
     await tester.pumpAndSettle();
     await tester.tap(find.text('Stream'));
     await tester.pumpAndSettle();
     expect(find.text('Saavn pick'), findsWidgets);
-    expect(find.text('YouTube pick'), findsWidgets);
+    expect(find.text('YouTube pick'), findsNothing);
     expect(find.byTooltip('Play random'), findsOneWidget);
     expect(find.byType(SegmentedButton<bool>), findsNothing);
     expect(find.text('Videos'), findsNothing);
@@ -75,6 +75,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Artist'), findsOneWidget);
     expect(find.textContaining(RegExp(r'^\d+ songs?$')), findsNothing);
+    // Songs without a film in their metadata leave Movies empty.
+    await tester.ensureVisible(find.text('Movies').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Movies').first);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('No movie songs here yet'), findsOneWidget);
     await tester.tap(find.text('Library'));
     await tester.pumpAndSettle();
     expect(find.byTooltip('Play random'), findsOneWidget);
@@ -86,6 +92,7 @@ void main() {
       find.text('Music on this device', skipOffstage: false),
       findsOneWidget,
     );
+    expect(find.text('Private library', skipOffstage: false), findsNothing);
     controller.current = track('ytmusic', 'YouTube pick');
     await tester.pumpWidget(
       ChangeNotifierProvider.value(

@@ -480,6 +480,36 @@ class PhoneServices {
   Future<void> releaseUri(String uri) =>
       _call<void>('releaseUri', {'uri': uri});
 
+  /// Whether finished downloads can be saved in Music/nexMusic. With [ask],
+  /// Android 10 and older show the storage permission dialog when needed.
+  Future<bool> musicFolderReady({bool ask = false}) async =>
+      await _call<bool>(ask ? 'requestMusicFolder' : 'musicFolderReady') ??
+      false;
+
+  /// Copies a finished download into Music/nexMusic as [name] and returns
+  /// the new file's path. Throws when that folder cannot be used.
+  Future<String> saveToMusicFolder(
+    String filePath, {
+    required String name,
+    required String mimeType,
+  }) async {
+    try {
+      final saved = await _channel.invokeMethod<String>('saveToMusicFolder', {
+        'path': filePath,
+        'name': name,
+        'mime': mimeType,
+      });
+      if (saved == null || saved.isEmpty) {
+        throw const FileSystemException('The song was not saved in Music.');
+      }
+      return saved;
+    } on PlatformException catch (error) {
+      throw FileSystemException(
+        error.message ?? 'The song could not be saved in Music.',
+      );
+    }
+  }
+
   Future<T?> _call<T>(String method, [Map<String, Object?>? arguments]) async {
     try {
       return await _channel.invokeMethod<T>(method, arguments);

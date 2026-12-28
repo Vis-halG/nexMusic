@@ -47,6 +47,8 @@ void main() {
     Future<bool> Function()? wifi,
     Stream<List<ConnectivityResult>> network = const Stream.empty(),
     Duration retryDelay = const Duration(hours: 1),
+    Future<String?> Function(File file, Song song)? publish,
+    Future<void> Function()? prepare,
   }) {
     final manager = MusicDownloads(
       prefs: prefs,
@@ -57,6 +59,8 @@ void main() {
       resolve: resolve ?? (song) async => song.url,
       headers: (_) => {},
       onSaved: () {},
+      publish: publish,
+      prepare: prepare,
       wifiCheck: wifi ?? () async => true,
       clientFactory: client,
       documentsDirectory: () async => directory,
@@ -66,6 +70,93 @@ void main() {
     addTearDown(manager.dispose);
     return manager;
   }
+
+  HttpClient bytes(List<int> body) => _Client(
+    getCallback: (_) async => _Request(() async => _Response.bytes(body)),
+  );
+
+  test('downloaded songs are named after title and artist in Music', () {
+    const song = Song(
+      id: 'x',
+      title: 'Tum Hi Ho',
+      artist: 'Arijit Singh',
+      kind: 'audio',
+      url: '',
+    );
+    expect(musicFileName(song, '/data/x.mp4'), 'Tum Hi Ho - Arijit Singh.m4a');
+    expect(musicFileName(song, '/data/x.MP3'), 'Tum Hi Ho - Arijit Singh.mp3');
+    expect(musicFileName(song, '/data/x.mkv'), isNull);
+    expect(
+      musicFileName(
+        const Song(id: 'y', title: '..AC/DC: "Live"?', kind: 'audio', url: ''),
+        'y.flac',
+      ),
+      'AC DC Live.flac',
+    );
+    final long = musicFileName(
+      Song(id: 'z', title: 'a' * 300, kind: 'audio', url: ''),
+      'z.mp3',
+    )!;
+    expect(long.length, lessThanOrEqualTo(124));
+    expect(musicMimeType('Tum Hi Ho - Arijit Singh.m4a'), 'audio/mp4');
+    expect(musicMimeType('a.mp3'), 'audio/mpeg');
+  });
+
+  test(
+    'a finished download moves to the Music folder and leaves no app copy',
+    () async {
+      final music = Directory('${directory.path}/Music/nexMusic')
+        ..createSync(recursive: true);
+      final published = <String>[];
+      var prepared = 0;
+      final manager = downloads(
+        client: () => bytes([1, 2, 3]),
+        prepare: () async => prepared++,
+        publish: (file, song) async {
+          published.add(song.id);
+          final name = musicFileName(song, file.path)!;
+          return (await file.copy('${music.path}/$name')).path;
+        },
+      );
+      await manager.enqueue([_song('a')]);
+      expect(prepared, 1);
+      await _until(
+        () => manager.jobs['a']!.status == MusicDownloadStatus.complete,
+      );
+      expect(published, ['a']);
+      expect(manager.paths['a'], '${music.path}/a.mp3');
+      expect(await File(manager.paths['a']!).readAsBytes(), [1, 2, 3]);
+      expect(manager.bytesOnDisk, 3);
+      expect(
+        directory
+            .listSync(recursive: true)
+            .whereType<File>()
+            .where((f) => f.path.contains('offline_songs')),
+        isEmpty,
+      );
+      await manager.remove('a');
+      expect(manager.paths, isEmpty);
+      expect(music.listSync(), isEmpty);
+    },
+  );
+
+  test(
+    'downloads stay in app storage when the Music folder cannot be used',
+    () async {
+      final manager = downloads(
+        client: () => bytes([4, 5]),
+        prepare: () async => throw StateError('No permission dialog'),
+        publish: (_, _) async =>
+            throw const FileSystemException('Storage permission denied'),
+      );
+      await manager.enqueue([_song('a')]);
+      await _until(
+        () => manager.jobs['a']!.status == MusicDownloadStatus.complete,
+      );
+      expect(manager.paths['a'], contains('offline_songs'));
+      expect(await File(manager.paths['a']!).readAsBytes(), [4, 5]);
+    },
+  );
 
   test(
     'DNS outage retains the whole download queue and reconnect resumes it',

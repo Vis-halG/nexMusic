@@ -268,7 +268,7 @@ class _DeviceCheck {
       await _until(() => !value.playing);
       _require(value.queue.currentId == tracks.first.id, 'sleep advanced');
     });
-    for (final provider in [JioSaavnProvider(), YouTubeMusicProvider()]) {
+    for (final provider in [JioSaavnProvider()]) {
       await _case(
         '${provider.id}: actual stream start, middle and ending',
         () async {

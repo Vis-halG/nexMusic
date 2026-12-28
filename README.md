@@ -4,11 +4,16 @@ Flutter app for shared music and online songs.
 Signed-in listeners can upload audio songs into shared categories. Files
 are stored on Cloudinary; Firebase handles login and the shared listing.
 
-Version `0.4.22+8045` has five tabs: Home, Stream, Library, Downloads and Profile. Home
+Version `0.4.23+8046` has five tabs: Home, Stream, Library, Downloads and Profile. Home
 groups public songs into global recently played, liked,
-most played and never played collections shared across listeners. Stream combines JioSaavn and YouTube Music with
-Quick Picks, song radio and an Artists chip that lists the people in the For
-you feed. nexMusic plays audio only: neither player offers a video, and
+most played and never played collections shared across listeners. Stream plays JioSaavn with
+Quick Picks, song radio, an Artists chip that lists the people in the For
+you feed and a Movies chip that groups those songs by the film they come from
+(the album, or the film named in a title such as `Song (From "Film")`;
+compilations and singles are left out). Searching on the Movies chip finds a
+film by name, and opening one lists its JioSaavn soundtrack. YouTube Music and
+YouTube Videos have been removed: songs saved from them play through their
+JioSaavn recording. nexMusic plays audio only: neither player offers a video, and
 entries that older versions saved as videos play their sound like any other
 song. Library is laid out like Stream: search, chips for liked,
 downloaded, category and playlist songs, and Quick Picks. Library Quick Picks
@@ -341,8 +346,13 @@ Personal playlists, queue editing/restore, repeat modes, sleep timer, lyrics/tra
   arranges media controls itself from the playback state; that system panel
   cannot be forced into the widget's full-width button row.
 - Any song or video can be downloaded from its ⋮ menu and then plays from the
-  phone without internet (Profile → Downloads). A download is removed when
-  its uploader deletes the song.
+  phone without internet (Profile → Downloads). On Android the file is saved
+  in Internal storage › Music › nexMusic as "Title - Artist", where file
+  managers and other music players can see it; Android 11+ needs no
+  permission, while Android 10 and older ask for storage access once and keep
+  downloads in the app if it is refused. Songs downloaded by older versions
+  move there a few seconds after launch. A download is removed when its
+  uploader deletes the song.
 - Sharing a YouTube link to nexMusic opens the upload screen straight away.
   Out of sight behind the app, the in-app browser searches "youtube to mp3",
   opens the top ordinary result (Google's adverts are skipped) and walks the
@@ -366,7 +376,7 @@ Personal playlists, queue editing/restore, repeat modes, sleep timer, lyrics/tra
   again. This only works as well as the site does: some converters answer
   every download press with an advert (ytmp3.cc did when this was written),
   so no file arrives from them. The browser has no back, forward or shortcut
-  buttons. Other shared links open the "Save link" screen. nexMusic never
+  buttons. Other shared web links open in the in-app browser. nexMusic never
   contacts YouTube itself.
 - A song or video downloaded inside the in-app browser is saved to the app
   cache and opens the upload screen with the file ready; a category still has
@@ -379,10 +389,9 @@ Personal playlists, queue editing/restore, repeat modes, sleep timer, lyrics/tra
   M4A, or saved as WAV on phones whose AAC encoder refuses to start (the
   Android 15 emulator's does). The original is kept so the trim can be redone
   or undone.
-- Private library: saved links, in-app browser and Android share-sheet import.
-  Keeping your own files privately (trim or original) and offline download use
-  Firebase Storage, which needs the Blaze plan. Streaming links (`.m3u8`,
-  `.mpd`, `rtsp://`) cannot be played.
+- The private library has been removed; songs that were kept there are hidden
+  from history and playlists. Streaming links (`.m3u8`, `.mpd`, `rtsp://`)
+  cannot be played.
 
 ### Keeping Firestore inside the free quota
 
@@ -403,8 +412,8 @@ app does not re-read the whole catalogue. Songs are soft-deleted
 | Firestore `appUsers/{uid}` | server-managed blocked status | admin Worker only; user reads their own access status |
 | Firestore `appPresence/{uid}` | per-device signed-in state and server timestamps | that user only; admin Worker reads presence |
 | Cloudinary `nexmusic/…` | public upload files | unsigned preset |
-| Firestore `users/{uid}/folders`, `users/{uid}/media` | private library metadata | that user only |
-| Storage `users/{uid}/…` | private library files (Blaze only) | that user only |
+| Firestore `users/{uid}/folders`, `users/{uid}/media` | metadata of the removed private library (no longer read) | that user only |
+| Storage `users/{uid}/…` | files of the removed private library (no longer read) | that user only |
 
 Songs and categories are readable by every signed-in user.
 
@@ -520,7 +529,7 @@ push_worker/worker.js      Cloudflare Worker that sends activity notifications
 tool/small_apk/            compresses and signs the single universal APK
 .github/workflows/release.yml GitHub Actions pipeline that auto-builds & publishes APK releases
 firestore.rules            catalogue and private metadata rules
-storage.rules              private library file rules (Blaze only)
+storage.rules              rules for files kept by the removed private library
 ```
 
 ---

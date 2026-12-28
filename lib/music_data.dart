@@ -87,9 +87,8 @@ class Song {
   /// The same entry played as sound. The app no longer opens videos; older
   /// versions saved some songs as videos, together with a stream link that
   /// has since expired, so a provider entry resolves a fresh link.
-  Song get asAudio => isVideo
-      ? copyWith(kind: 'audio', url: isProvider ? '' : url)
-      : this;
+  Song get asAudio =>
+      isVideo ? copyWith(kind: 'audio', url: isProvider ? '' : url) : this;
 
   Song copyWith({
     String? id,
@@ -302,39 +301,4 @@ class UploadItem {
 
   bool get finished =>
       status != UploadStatus.queued && status != UploadStatus.uploading;
-}
-
-class MediaFolder {
-  const MediaFolder({required this.id, required this.name});
-  final String id, name;
-
-  MediaFolder copyWith({String? name}) =>
-      MediaFolder(id: id, name: name ?? this.name);
-}
-
-class SavedMedia {
-  const SavedMedia({
-    required this.id,
-    required this.title,
-    required this.kind,
-    required this.folderId,
-    this.sourceUrl,
-    this.storagePath,
-  });
-  final String id, title, kind, folderId;
-  final String? sourceUrl, storagePath;
-
-  SavedMedia copyWith({
-    String? title,
-    String? folderId,
-    String? sourceUrl,
-    String? storagePath,
-  }) => SavedMedia(
-    id: id,
-    title: title ?? this.title,
-    kind: kind,
-    folderId: folderId ?? this.folderId,
-    sourceUrl: sourceUrl ?? this.sourceUrl,
-    storagePath: storagePath ?? this.storagePath,
-  );
 }

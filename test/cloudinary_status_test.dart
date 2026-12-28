@@ -87,6 +87,9 @@ void main() {
     final music = await _music();
     await tester.pumpWidget(_app(music, const ProfileScreen()));
     await tester.scrollUntilVisible(find.text('Advance'), 200);
+    await tester.ensureVisible(find.text('Advance'));
+    await tester.pumpAndSettle();
+    expect(find.text('Private library'), findsNothing);
     expect(find.text('Advanced Web Browser'), findsNothing);
     await tester.tap(find.text('Advance'));
     await tester.pumpAndSettle();

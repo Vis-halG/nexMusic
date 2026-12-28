@@ -6,19 +6,16 @@ import 'package:nex_music/music_recommendations.dart';
 
 void main() {
   test(
-    'live matching and personalized recommendations use both catalogues',
+    'live matching and personalized recommendations from JioSaavn',
     () async {
-      final discovery = MusicDiscovery([
-        JioSaavnProvider(),
-        YouTubeMusicProvider(),
-      ]);
+      final discovery = MusicDiscovery([JioSaavnProvider()]);
       final found = await discovery.browse(
         query: 'Tum Hi Ho Arijit Singh',
         limit: 5,
       );
       final seed = found.songs.firstWhere((s) => s.providerId == 'jiosaavn');
       final radio = await discovery.radio(seed, limit: 20);
-      expect(radio.map((s) => s.providerId).toSet(), {'jiosaavn', 'ytmusic'});
+      expect(radio.map((s) => s.providerId).toSet(), {'jiosaavn'});
       expect(radio.any((s) => sameMusicRecording(s, seed)), false);
       final taste = MusicTaste([
         MusicPreference(

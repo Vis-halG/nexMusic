@@ -2,6 +2,7 @@ import 'music_data.dart';
 import 'music_provider.dart';
 import 'music_discovery.dart';
 import 'music_lyrics.dart';
+import 'music_recommendations.dart';
 
 class MusicCatalog {
   MusicCatalog({Future<dynamic> Function(Uri)? fetch})
@@ -9,10 +10,53 @@ class MusicCatalog {
   final Future<dynamic> Function(Uri) _fetch;
   Future<List<Song>> album(Song seed) async {
     if (seed.providerId != 'jiosaavn' || seed.albumId.isEmpty) return [];
+    return albumById(seed.albumId);
+  }
+
+  /// The JioSaavn album named exactly [name] with the most songs, which for
+  /// a film is its soundtrack rather than a single or a compilation.
+  Future<String?> findAlbumId(String name) async {
+    final wanted = normalizeMusicText(name);
+    if (wanted.isEmpty) return null;
+    final data = await _fetch(
+      Uri.https('www.jiosaavn.com', '/api.php', {
+        '__call': 'search.getAlbumResults',
+        'q': name.trim(),
+        'p': '1',
+        'n': '10',
+        '_format': 'json',
+        '_marker': '0',
+        'ctx': 'web6dot0',
+        'api_version': '4',
+      }),
+    );
+    final results = data is Map ? data['results'] : null;
+    if (results is! List) return null;
+    String? best;
+    var mostSongs = -1;
+    for (final row in results.whereType<Map>()) {
+      final id = '${row['id'] ?? ''}';
+      if (id.isEmpty ||
+          normalizeMusicText(decodeHtmlText(row['title'])) != wanted) {
+        continue;
+      }
+      final more = row['more_info'] is Map ? row['more_info'] as Map : row;
+      final songs =
+          int.tryParse('${more['song_count'] ?? row['list_count'] ?? 0}') ?? 0;
+      if (songs > mostSongs) {
+        best = id;
+        mostSongs = songs;
+      }
+    }
+    return best;
+  }
+
+  Future<List<Song>> albumById(String albumId) async {
+    if (albumId.isEmpty) return [];
     final data = await _fetch(
       Uri.https('www.jiosaavn.com', '/api.php', {
         '__call': 'content.getAlbumDetails',
-        'albumid': seed.albumId,
+        'albumid': albumId,
         '_format': 'json',
         '_marker': '0',
         'ctx': 'web6dot0',

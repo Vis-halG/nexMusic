@@ -9,11 +9,7 @@ import 'package:nex_music/music_provider.dart';
 /// file with the same headers the app's player sends.
 Future<void> main(List<String> args) async {
   final perList = args.isEmpty ? 5 : int.parse(args.first);
-  final providers = <MusicProvider>[
-    JioSaavnProvider(),
-    YouTubeMusicProvider(),
-    YouTubeVideoProvider(),
-  ];
+  final providers = <MusicProvider>[JioSaavnProvider()];
   for (final provider in providers) {
     print('== ${provider.displayName}');
     for (final entry in {

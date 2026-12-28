@@ -7,7 +7,6 @@ import 'package:audio_service/audio_service.dart'
     show MediaItem, AudioServiceRepeatMode;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -342,7 +341,6 @@ class MusicController extends ChangeNotifier {
     SharedPreferences preferences, {
     FirebaseAuth? auth,
     FirebaseFirestore? firestore,
-    FirebaseStorage? storage,
     AudioPlayer? player,
     NexAudioHandler? audioHandler,
     PhoneServices? phone,
@@ -352,23 +350,16 @@ class MusicController extends ChangeNotifier {
          preferences,
          auth,
          firestore,
-         storage,
          player ?? createMusicPlayer(),
          audioHandler,
          phone,
-         musicProviders ??
-             [
-               musicProvider ?? JioSaavnProvider(),
-               if (musicProvider == null) YouTubeMusicProvider(),
-               if (musicProvider == null) YouTubeVideoProvider(),
-             ],
+         musicProviders ?? [musicProvider ?? JioSaavnProvider()],
        );
 
   MusicController._withFirebase(
     this._prefs,
     this._auth,
     this._firestore,
-    this._storage,
     this._audio,
     this._audioHandler,
     this.phone,
@@ -401,18 +392,6 @@ class MusicController extends ChangeNotifier {
     recentSongIds.addAll(
       _prefs.getStringList(_accountKey('recentSongIds')) ?? const [],
     );
-    try {
-      final saved = jsonDecode(
-        _prefs.getString(_accountKey('offlineMedia')) ?? '{}',
-      );
-      if (saved is Map) {
-        offlinePaths.addAll(
-          saved.map((key, value) => MapEntry('$key', '$value')),
-        );
-      }
-    } catch (_) {
-      _prefs.remove(_accountKey('offlineMedia'));
-    }
     try {
       final saved = jsonDecode(
         _prefs.getString(_accountKey('offlineSongs')) ?? '{}',
@@ -450,7 +429,6 @@ class MusicController extends ChangeNotifier {
               _switchAccount(user.uid).then((_) async {
                 if (_auth.currentUser?.uid != user.uid) return;
                 await _startCatalog();
-                await loadCloudLibrary();
               }),
             );
             if (pushEnabled) unawaited(phone?.enablePush());
@@ -463,6 +441,7 @@ class MusicController extends ChangeNotifier {
       );
     }
     _initInstalledVersion();
+    _scheduleMoveDownloads();
   }
 
   final SharedPreferences _prefs;
@@ -506,7 +485,6 @@ class MusicController extends ChangeNotifier {
 
   final FirebaseAuth? _auth;
   final FirebaseFirestore? _firestore;
-  final FirebaseStorage? _storage;
   AudioPlayer _audio;
   final NexAudioHandler? _audioHandler;
   final List<MusicProvider> _musicProviders;
@@ -534,8 +512,6 @@ class MusicController extends ChangeNotifier {
     final raw = _recentStreamSongs.map((s) => jsonEncode(s.toJson())).toList();
     unawaited(_prefs.setStringList(_accountKey('recent_stream_history'), raw));
   }
-
-  Map<String, String> offlinePaths = {};
 
   /// Public songs saved on this device for offline listening, by song id.
   Map<String, String> offlineSongs = {};
@@ -588,10 +564,6 @@ class MusicController extends ChangeNotifier {
   List<Song> streamRandomTracks = const [];
   MusicRandomScope? _randomScope;
   bool _queueRestricted = false;
-  List<MediaFolder> mediaFolders = const [
-    MediaFolder(id: 'local-imports', name: 'My Imports'),
-  ];
-  List<SavedMedia> savedMedia = const [];
   Song? current;
   Duration position = Duration.zero, duration = Duration.zero;
   bool signedIn = false,
@@ -611,8 +583,7 @@ class MusicController extends ChangeNotifier {
   DateTime _uploadNotifiedAt = DateTime.fromMillisecondsSinceEpoch(0);
   final Set<UploadItem> _reportedUploads = {};
 
-  bool get backendConfigured =>
-      _auth != null && _firestore != null && _storage != null;
+  bool get backendConfigured => _auth != null && _firestore != null;
   bool get uploadsConfigured =>
       cloudinaryCloudName.isNotEmpty && cloudinaryUploadPreset.isNotEmpty;
   String? get uid => _auth?.currentUser?.uid;
@@ -864,7 +835,6 @@ class MusicController extends ChangeNotifier {
   String get providerName => providerNameFor(activeProviderId);
 
   String songSource(Song song) {
-    if (song.isPrivate) return 'Private library';
     if (song.isLocal) return 'On this device';
     if (song.isLongform) {
       return song.contentType == 'podcast' ? 'Podcast' : 'Audiobook';
@@ -995,7 +965,10 @@ class MusicController extends ChangeNotifier {
     }
   }
 
-  bool allowsSong(Song song) => personal.settings.allowsLanguage(song);
+  // Private library songs left in history or playlists stay hidden: the
+  // private library has been removed.
+  bool allowsSong(Song song) =>
+      !song.isPrivate && personal.settings.allowsLanguage(song);
   List<Song> visibleSongs(Iterable<Song> tracks) =>
       tracks.where(allowsSong).toList();
   List<Song> songsIn(String? categoryId) => uniqueMusicTracks(
@@ -1023,7 +996,6 @@ class MusicController extends ChangeNotifier {
   bool ownsCategory(MusicCategory category) =>
       uid != null && category.ownerUid == uid;
   bool isLiked(Song song) => liked.contains(song.id);
-  bool isDownloaded(SavedMedia item) => offlinePaths.containsKey(item.id);
   bool isSongDownloaded(Song song) =>
       offlineSongs[song.id] != null &&
       File(offlineSongs[song.id]!).existsSync();
@@ -1061,18 +1033,7 @@ class MusicController extends ChangeNotifier {
     bool downloading = false,
   }) async {
     if (song.isPrivate) {
-      final item = savedMedia
-          .where((m) => '$privateSongPrefix${m.id}' == song.id)
-          .firstOrNull;
-      if (item == null ||
-          (song.ownerUid.isNotEmpty && song.ownerUid != _accountUid)) {
-        throw StateError('This private file belongs to another account.');
-      }
-      final resolved = await privateSong(item);
-      if (resolved == null) {
-        throw StateError('The private file is unavailable.');
-      }
-      return resolved.url;
+      throw StateError('The private library has been removed.');
     }
     final local = playableUrl(song);
     if (!song.isProvider ||
@@ -1090,23 +1051,41 @@ class MusicController extends ChangeNotifier {
         }
       } catch (_) {}
     }
-    final provider = _providerById(song.providerId);
+    var source = song;
+    if (isRetiredYouTubeSong(song)) {
+      source =
+          await _jioSaavnMatchFor(song) ??
+          (throw StateError(
+            'YouTube Music has been removed and this song was not found on JioSaavn.',
+          ));
+    }
+    final provider = _providerById(source.providerId);
     if (provider == null) {
-      throw FormatException('Unknown music provider: ${song.providerId}');
+      throw FormatException('Unknown music provider: ${source.providerId}');
     }
     if (provider is JioSaavnProvider) {
       provider.quality = personal.settings.quality(qualityKey).kbps;
     }
-    if (provider is YouTubeMusicProvider) {
-      provider.preferLowBitrate =
-          personal.settings.quality(
-            downloading ? 'downloadQuality' : 'wifiQuality',
-          ) ==
-          MusicQuality.low;
-    }
     return provider.resolveStreamUrl(
-      downloading ? song.copyWith(url: '') : song,
+      downloading ? source.copyWith(url: '') : source,
     );
+  }
+
+  final Map<String, Song> _jioSaavnMatches = {};
+
+  /// The JioSaavn recording of a song saved from the retired YouTube
+  /// providers, so old likes, playlists and history keep playing.
+  Future<Song?> _jioSaavnMatchFor(Song song) async {
+    final cached = _jioSaavnMatches[song.id];
+    if (cached != null) return cached;
+    final jioSaavn = _providerById('jiosaavn');
+    if (jioSaavn == null) return null;
+    final match = matchMusicSeed(
+      song,
+      await jioSaavn.searchSongs('${song.title} ${song.artist}'.trim()),
+    );
+    if (match != null) _jioSaavnMatches[song.id] = match;
+    return match;
   }
 
   Map<String, String> playbackHeadersFor(Song song) =>
@@ -1168,7 +1147,7 @@ class MusicController extends ChangeNotifier {
   );
 
   MediaItem _mediaItem(Song song, {Duration? duration}) {
-    final category = song.isPrivate ? 'Private library' : songSource(song);
+    final category = songSource(song);
     return MediaItem(
       id: song.id,
       title: song.title,
@@ -1191,9 +1170,7 @@ class MusicController extends ChangeNotifier {
       Map<String, Object> row(Song song) => {
         'id': song.id,
         'title': song.title,
-        'subtitle': song.isPrivate
-            ? 'Private library'
-            : song.artist.isNotEmpty
+        'subtitle': song.artist.isNotEmpty
             ? song.artist
             : categoryName(song.categoryId),
       };
@@ -1354,8 +1331,6 @@ class MusicController extends ChangeNotifier {
     current = null;
     queue = const [];
     if (!uploading) uploads = const [];
-    mediaFolders = const [MediaFolder(id: 'local-imports', name: 'My Imports')];
-    savedMedia = const [];
     notifyListeners();
   }
 
@@ -1382,7 +1357,7 @@ class MusicController extends ChangeNotifier {
       );
       return;
     }
-    if (song.url.startsWith('device:') && !song.isPrivate) {
+    if (song.url.startsWith('device:')) {
       announce(
         'This file is on another device. Import it on this phone to play.',
       );
@@ -1491,7 +1466,7 @@ class MusicController extends ChangeNotifier {
     );
   }
 
-  /// Plays [song] and loads recommendations from both providers into the queue.
+  /// Plays [song] and loads JioSaavn recommendations into the queue.
   Future<void> startRadio(Song song) async {
     final account = personal;
     await play(song);
@@ -2862,7 +2837,8 @@ class MusicController extends ChangeNotifier {
 
   // ── Offline songs ────────────────────────────────────────────────────────
 
-  /// Saves a public song inside the app so it plays without internet.
+  /// Saves a song on this phone so it plays without internet. On Android it
+  /// goes into the shared Music/nexMusic folder.
   Future<void> downloadSong(Song song) async {
     try {
       await downloads.enqueue([song]);
@@ -2896,480 +2872,92 @@ class MusicController extends ChangeNotifier {
   Future<void> _saveOfflineSongs() =>
       _prefs.setString(_accountKey('offlineSongs'), jsonEncode(offlineSongs));
 
-  // ── Private library ──────────────────────────────────────────────────────
+  /// Android phones keep downloads in the shared Music/nexMusic folder, where
+  /// file managers and other players can see them.
+  bool get _canUseMusicFolder =>
+      phone != null &&
+      !kIsWeb &&
+      defaultTargetPlatform == TargetPlatform.android;
 
-  CollectionReference<Map<String, dynamic>> _userCollection(String name) {
-    final uid = _auth!.currentUser!.uid;
-    return _firestore!.collection('users').doc(uid).collection(name);
-  }
-
-  Future<void> loadCloudLibrary() async {
-    if (_auth?.currentUser == null || _firestore == null) return;
-    try {
-      final folderSnapshot = await _userCollection(
-        'folders',
-      ).orderBy('createdAt').get();
-      final mediaSnapshot = await _userCollection(
-        'media',
-      ).orderBy('createdAt', descending: true).get();
-      if (folderSnapshot.docs.isEmpty) {
-        final reference = await _userCollection('folders').add({
-          'name': 'My Imports',
-          'createdAt': FieldValue.serverTimestamp(),
-        });
-        mediaFolders = [MediaFolder(id: reference.id, name: 'My Imports')];
-      } else {
-        mediaFolders = folderSnapshot.docs
-            .map(
-              (doc) => MediaFolder(
-                id: doc.id,
-                name: doc.data()['name'] as String? ?? 'Untitled',
-              ),
-            )
-            .toList();
-      }
-      savedMedia = mediaSnapshot.docs.map((doc) {
-        final row = doc.data();
-        return SavedMedia(
-          id: doc.id,
-          title: row['title'] as String? ?? 'Untitled',
-          kind: row['kind'] as String? ?? 'link',
-          folderId: row['folderId'] as String? ?? '',
-          sourceUrl: row['sourceUrl'] as String?,
-          storagePath: row['storagePath'] as String?,
-        );
-      }).toList();
-      notifyListeners();
-    } catch (error) {
-      notice = 'Could not load your private library: $error';
-      notifyListeners();
-    }
-  }
-
-  /// Resolves a private library file into a playable [Song], preferring the
-  /// offline copy on this device.
-  Future<Song?> privateSong(SavedMedia item) async {
-    if (item.kind == 'link') return null;
-    String? url;
-    final offline = offlinePaths[item.id];
-    if (!kIsWeb && offline != null && await File(offline).exists()) {
-      url = Uri.file(offline).toString();
-    } else if (item.storagePath != null && _storage != null) {
-      try {
-        url = await _storage.ref(item.storagePath!).getDownloadURL();
-      } on FirebaseException catch (error) {
-        notice = _firebaseMessage(error, operation: 'Playback');
-        notifyListeners();
-        return null;
-      }
-    }
-    if (url == null) {
-      notice = 'This item has no playable file.';
-      notifyListeners();
-      return null;
-    }
-    return Song(
-      id: '$privateSongPrefix${item.id}',
-      title: item.title,
-      kind: item.kind,
-      url: url,
-      ownerName: 'Private library',
-      ownerUid: _accountUid,
-      storagePath: item.storagePath,
+  Future<String?> _saveInMusicFolder(File file, Song song) async {
+    final name = musicFileName(song, file.path);
+    if (name == null) return null;
+    return phone!.saveToMusicFolder(
+      file.path,
+      name: name,
+      mimeType: musicMimeType(name),
     );
   }
 
-  Future<MediaFolder?> createMediaFolder(String name) async {
-    final cleanName = name.trim();
-    if (cleanName.isEmpty) return null;
-    if (cleanName.length > 80) {
-      notice = 'Folder names can be at most 80 characters.';
-      notifyListeners();
-      return null;
-    }
-    if (_auth?.currentUser == null || _firestore == null) {
-      final folder = MediaFolder(
-        id: 'local-${DateTime.now().millisecondsSinceEpoch}',
-        name: cleanName,
-      );
-      mediaFolders = [...mediaFolders, folder];
-      notifyListeners();
-      return folder;
-    }
-    try {
-      final reference = await _userCollection(
-        'folders',
-      ).add({'name': cleanName, 'createdAt': FieldValue.serverTimestamp()});
-      final folder = MediaFolder(id: reference.id, name: cleanName);
-      mediaFolders = [...mediaFolders, folder];
-      notifyListeners();
-      return folder;
-    } on FirebaseException catch (error) {
-      notice = _firebaseMessage(error, operation: 'Folder save');
-      notifyListeners();
-      return null;
-    }
+  /// Android 10 and older ask once for storage access before the first
+  /// download. Newer versions need no permission and answer at once.
+  Future<void> _askForMusicFolderOnce() async {
+    const key = 'musicFolderAsked';
+    if (_prefs.getBool(key) == true) return;
+    await _prefs.setBool(key, true);
+    await phone!.musicFolderReady(ask: true);
   }
 
-  Future<bool> updateMediaFolder(MediaFolder folder, String name) async {
-    final cleanName = name.trim();
-    if (cleanName.isEmpty) return false;
-    if (cleanName.length > 80) {
-      notice = 'Folder names can be at most 80 characters.';
-      notifyListeners();
-      return false;
-    }
-    try {
-      if (_auth?.currentUser != null && _firestore != null) {
-        await _userCollection(
-          'folders',
-        ).doc(folder.id).update({'name': cleanName});
-      }
-      mediaFolders = mediaFolders
-          .map(
-            (item) =>
-                item.id == folder.id ? item.copyWith(name: cleanName) : item,
-          )
-          .toList();
-      notice = 'Folder renamed.';
-      notifyListeners();
-      return true;
-    } on FirebaseException catch (error) {
-      notice = _firebaseMessage(error, operation: 'Folder update');
-      notifyListeners();
-      return false;
-    }
-  }
+  Timer? _moveDownloadsTimer;
+  bool _movingDownloads = false;
 
-  Future<bool> deleteMediaFolder(MediaFolder folder) async {
-    if (mediaFolders.length <= 1) {
-      notice = 'Keep at least one folder.';
-      notifyListeners();
-      return false;
-    }
-    if (savedMedia.any((item) => item.folderId == folder.id)) {
-      notice = 'This folder is not empty. Move or delete its items first.';
-      notifyListeners();
-      return false;
-    }
-    try {
-      if (_auth?.currentUser != null && _firestore != null) {
-        await _userCollection('folders').doc(folder.id).delete();
-      }
-      mediaFolders = mediaFolders
-          .where((item) => item.id != folder.id)
-          .toList();
-      notice = 'Folder deleted.';
-      notifyListeners();
-      return true;
-    } on FirebaseException catch (error) {
-      notice = _firebaseMessage(error, operation: 'Folder delete');
-      notifyListeners();
-      return false;
-    }
-  }
-
-  Future<bool> saveSharedLink({
-    required String url,
-    required String title,
-    required String folderId,
-  }) async {
-    final cleanUrl = url.trim();
-    final cleanTitle = title.trim().isEmpty ? 'Shared video' : title.trim();
-    final cleanFolderId = folderId.trim();
-    final uri = Uri.tryParse(cleanUrl);
-    if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) {
-      notice = 'Enter a valid web link.';
-      notifyListeners();
-      return false;
-    }
-    if (!_validMediaInput(title: cleanTitle, folderId: cleanFolderId)) {
-      notifyListeners();
-      return false;
-    }
-    if (_auth?.currentUser == null || _firestore == null) {
-      notice =
-          'Link saved on this device only. Sign in with Google to keep it.';
-      savedMedia = [
-        SavedMedia(
-          id: 'local-${DateTime.now().millisecondsSinceEpoch}',
-          title: cleanTitle,
-          kind: 'link',
-          folderId: cleanFolderId,
-          sourceUrl: cleanUrl,
-        ),
-        ...savedMedia,
-      ];
-      notifyListeners();
-      return true;
-    }
-    try {
-      final reference = await _userCollection('media').add({
-        'title': cleanTitle,
-        'kind': 'link',
-        'folderId': cleanFolderId,
-        'sourceUrl': cleanUrl,
-        'createdAt': FieldValue.serverTimestamp(),
-      });
-      savedMedia = [
-        SavedMedia(
-          id: reference.id,
-          title: cleanTitle,
-          kind: 'link',
-          folderId: cleanFolderId,
-          sourceUrl: cleanUrl,
-        ),
-        ...savedMedia,
-      ];
-      notice = 'Link saved.';
-      notifyListeners();
-      return true;
-    } catch (error) {
-      notice = 'Could not save the link: $error';
-      notifyListeners();
-      return false;
-    }
-  }
-
-  Future<bool> updateMedia(
-    SavedMedia item, {
-    required String title,
-    required String folderId,
-    String? sourceUrl,
-  }) async {
-    final cleanTitle = title.trim();
-    final cleanFolderId = folderId.trim();
-    final cleanUrl = sourceUrl?.trim();
-    if (!_validMediaInput(title: cleanTitle, folderId: cleanFolderId)) {
-      notifyListeners();
-      return false;
-    }
-    if (item.kind == 'link') {
-      final uri = Uri.tryParse(cleanUrl ?? '');
-      if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) {
-        notice = 'Enter a valid web link.';
-        notifyListeners();
-        return false;
-      }
-    }
-
-    try {
-      if (_auth?.currentUser != null && _firestore != null) {
-        final update = <String, dynamic>{
-          'title': cleanTitle,
-          'folderId': cleanFolderId,
-        };
-        if (item.kind == 'link') update['sourceUrl'] = cleanUrl;
-        await _userCollection('media').doc(item.id).update(update);
-      }
-      savedMedia = savedMedia
-          .map(
-            (media) => media.id == item.id
-                ? media.copyWith(
-                    title: cleanTitle,
-                    folderId: cleanFolderId,
-                    sourceUrl: item.kind == 'link' ? cleanUrl : null,
-                  )
-                : media,
-          )
-          .toList();
-      notice = 'Item updated.';
-      notifyListeners();
-      return true;
-    } on FirebaseException catch (error) {
-      notice = _firebaseMessage(error, operation: 'Update');
-      notifyListeners();
-      return false;
-    } catch (error) {
-      notice = 'Update failed: $error';
-      notifyListeners();
-      return false;
-    }
-  }
-
-  Future<bool> uploadOwnedAudio({
-    required String filePath,
-    required String title,
-    required String folderId,
-  }) async {
-    return uploadOwnedMedia(
-      filePath: filePath,
-      title: title,
-      folderId: folderId,
-      kind: 'audio',
-      contentType: _contentTypeFor(filePath, kind: 'audio'),
+  /// Moves songs downloaded by earlier versions into Music/nexMusic a little
+  /// after launch, so the move never slows the app down.
+  void _scheduleMoveDownloads() {
+    if (!_canUseMusicFolder) return;
+    _moveDownloadsTimer?.cancel();
+    _moveDownloadsTimer = Timer(
+      const Duration(seconds: 8),
+      () => unawaited(moveDownloadsToMusicFolder()),
     );
   }
 
-  Future<bool> uploadOwnedMedia({
-    required String filePath,
-    required String title,
-    required String folderId,
-    required String kind,
-    required String contentType,
-  }) async {
-    final cleanTitle = title.trim().isEmpty ? 'Imported media' : title.trim();
-    final cleanFolderId = folderId.trim();
-    if (!_validMediaInput(title: cleanTitle, folderId: cleanFolderId)) {
-      notifyListeners();
-      return false;
-    }
-    if (kind != 'audio' && kind != 'video') {
-      notice = 'Unsupported media type.';
-      notifyListeners();
-      return false;
-    }
-    if (_auth?.currentUser == null || _firestore == null || _storage == null) {
-      notice = 'Sign in with Google to upload.';
-      notifyListeners();
-      return false;
-    }
+  /// Moves downloads still in the app's own storage into Music/nexMusic. It
+  /// never asks for permission; a song that cannot move is tried next launch.
+  Future<void> moveDownloadsToMusicFolder() async {
+    if (!_canUseMusicFolder || _movingDownloads || _uploadsDisposed) return;
+    _movingDownloads = true;
+    final account = personal;
     try {
-      final userId = _auth!.currentUser!.uid;
-      final (sourceFile, _) = await _readableFile(filePath);
-      final sourceExtension = path.extension(sourceFile.path).toLowerCase();
-      final extension = sourceExtension.isEmpty
-          ? (kind == 'video' ? '.mp4' : '.m4a')
-          : sourceExtension;
-      final objectPath =
-          'users/$userId/$cleanFolderId/${DateTime.now().millisecondsSinceEpoch}$extension';
-      final uploadedReference = _storage.ref(objectPath);
-      await uploadedReference.putFile(
-        sourceFile,
-        SettableMetadata(
-          contentType: _contentTypeFor(
-            sourceFile.path,
-            kind: kind,
-            fallback: contentType,
-          ),
-          customMetadata: {'ownerUid': userId, 'folderId': cleanFolderId},
-        ),
+      if (!await phone!.musicFolderReady()) return;
+      final root = path.join(
+        (await getApplicationDocumentsDirectory()).path,
+        'offline_songs',
       );
-
-      DocumentReference<Map<String, dynamic>> reference;
-      try {
-        reference = await _userCollection('media').add({
-          'title': cleanTitle,
-          'kind': kind,
-          'folderId': cleanFolderId,
-          'storagePath': objectPath,
-          'createdAt': FieldValue.serverTimestamp(),
-        });
-      } catch (error, stackTrace) {
-        // Do not leave an inaccessible, billed Storage object behind when the
-        // matching Firestore metadata write is rejected or interrupted.
+      var moved = false;
+      for (final entry in offlineSongs.entries.toList()) {
+        if (account != personal || _uploadsDisposed) break;
+        if (!path.isWithin(root, entry.value)) continue;
+        final song = personal.offlineTracks[entry.key] ?? songById(entry.key);
+        final file = File(entry.value);
+        if (song == null || song.isVideo || !await file.exists()) continue;
         try {
-          await uploadedReference.delete();
-        } catch (_) {}
-        Error.throwWithStackTrace(error, stackTrace);
-      }
-      savedMedia = [
-        SavedMedia(
-          id: reference.id,
-          title: cleanTitle,
-          kind: kind,
-          folderId: cleanFolderId,
-          storagePath: objectPath,
-        ),
-        ...savedMedia,
-      ];
-      notice =
-          '${kind == 'video' ? 'Video' : 'Audio'} saved to your private library.';
-      notifyListeners();
-      return true;
-    } on FirebaseException catch (error) {
-      notice = _firebaseMessage(error, operation: 'Upload');
-      notifyListeners();
-      return false;
-    } on FileSystemException catch (error) {
-      notice = 'Upload failed: ${error.message}';
-      notifyListeners();
-      return false;
-    } catch (error) {
-      notice = 'Upload failed. Please try again. ($error)';
-      notifyListeners();
-      return false;
-    }
-  }
-
-  Future<bool> downloadMedia(SavedMedia item) async {
-    if (kIsWeb) {
-      notice = 'Offline downloads work in the Android and iOS apps only.';
-      notifyListeners();
-      return false;
-    }
-    if (_storage == null || item.storagePath == null) {
-      notice = 'This item has no cloud file to download.';
-      notifyListeners();
-      return false;
-    }
-    try {
-      final documents = await getApplicationDocumentsDirectory();
-      final directory = Directory(path.join(documents.path, 'offline_media'));
-      await directory.create(recursive: true);
-      final cloudExtension = path.extension(item.storagePath!);
-      final extension = cloudExtension.isEmpty
-          ? (item.kind == 'video' ? '.mp4' : '.m4a')
-          : cloudExtension;
-      final safeTitle = item.title.replaceAll(RegExp(r'[^a-zA-Z0-9 _-]'), '');
-      final localFile = File(
-        path.join(
-          directory.path,
-          '${safeTitle.isEmpty ? 'media' : safeTitle}-${item.id}$extension',
-        ),
-      );
-      await _storage.ref(item.storagePath!).writeToFile(localFile);
-      offlinePaths[item.id] = localFile.path;
-      await _saveOfflinePaths();
-      notice = 'Saved for offline listening.';
-      notifyListeners();
-      return true;
-    } catch (error) {
-      notice = 'Download failed: $error';
-      notifyListeners();
-      return false;
-    }
-  }
-
-  Future<void> removeDownload(SavedMedia item) async {
-    final localPath = offlinePaths.remove(item.id);
-    if (!kIsWeb && localPath != null) {
-      final file = File(localPath);
-      if (await file.exists()) await file.delete();
-    }
-    await _saveOfflinePaths();
-    notice = 'Offline copy removed.';
-    notifyListeners();
-  }
-
-  Future<bool> deleteMedia(SavedMedia item) async {
-    try {
-      if (_auth?.currentUser != null && _firestore != null) {
-        if (item.storagePath != null && _storage != null) {
-          try {
-            await _storage.ref(item.storagePath!).delete();
-          } on FirebaseException catch (error) {
-            if (error.code != 'object-not-found') rethrow;
+          final saved = await _saveInMusicFolder(file, song);
+          if (saved == null ||
+              account != personal ||
+              offlineSongs[entry.key] != entry.value) {
+            continue;
           }
+          offlineSongs[entry.key] = saved;
+          moved = true;
+          await _saveOfflineSongs();
+          try {
+            await file.delete();
+          } on FileSystemException catch (_) {}
+        } catch (_) {
+          // This song stays in the app's storage for now.
         }
-        await _userCollection('media').doc(item.id).delete();
       }
-      await removeDownload(item);
-      savedMedia = savedMedia.where((media) => media.id != item.id).toList();
-      notice = 'Item deleted.';
-      notifyListeners();
-      return true;
-    } catch (error) {
-      notice = 'Delete failed: $error';
-      notifyListeners();
-      return false;
+      if (moved && !_uploadsDisposed) {
+        await downloads.measureStorage();
+        notifyListeners();
+      }
+    } finally {
+      _movingDownloads = false;
     }
   }
 
   // ── Helpers ──────────────────────────────────────────────────────────────
-
-  Future<void> _saveOfflinePaths() =>
-      _prefs.setString(_accountKey('offlineMedia'), jsonEncode(offlinePaths));
 
   bool _validTitle(String title) {
     if (title.isEmpty) {
@@ -3390,15 +2978,6 @@ class MusicController extends ChangeNotifier {
     }
     if (name.length > 40) {
       notice = 'Category names can be at most 40 characters.';
-      return false;
-    }
-    return true;
-  }
-
-  bool _validMediaInput({required String title, required String folderId}) {
-    if (!_validTitle(title)) return false;
-    if (folderId.isEmpty) {
-      notice = 'Choose a folder.';
       return false;
     }
     return true;
@@ -3455,45 +3034,6 @@ class MusicController extends ChangeNotifier {
     final fallback = user.email?.split('@').first ?? 'Listener';
     final value = name == null || name.isEmpty ? fallback : name;
     return value.length > 80 ? value.substring(0, 80) : value;
-  }
-
-  /// Checks that [filePath] points to a non-empty file under the upload limit.
-  static Future<(File, int)> _readableFile(String filePath) async {
-    final file = filePath.startsWith('file:')
-        ? File.fromUri(Uri.parse(filePath))
-        : File(filePath);
-    if (!await file.exists()) {
-      throw const FileSystemException('Selected media file is unavailable.');
-    }
-    final size = await file.length();
-    if (size == 0) {
-      throw const FileSystemException('Selected media file is empty.');
-    }
-    if (size >= maxUploadBytes) {
-      throw const FileSystemException(
-        'File is larger than the 100 MB upload limit.',
-      );
-    }
-    return (file, size);
-  }
-
-  static String _contentTypeFor(
-    String filePath, {
-    required String kind,
-    String? fallback,
-  }) {
-    return switch (path.extension(filePath).toLowerCase()) {
-      '.mp3' => 'audio/mpeg',
-      '.aac' => 'audio/aac',
-      '.m4a' => 'audio/mp4',
-      '.wav' => 'audio/wav',
-      '.flac' => 'audio/flac',
-      '.ogg' => 'audio/ogg',
-      '.mov' => 'video/quicktime',
-      '.webm' => 'video/webm',
-      '.mp4' => kind == 'video' ? 'video/mp4' : 'audio/mp4',
-      _ => fallback ?? (kind == 'video' ? 'video/mp4' : 'audio/mp4'),
-    };
   }
 
   static String _firebaseMessage(
@@ -3556,6 +3096,7 @@ class MusicController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _moveDownloadsTimer?.cancel();
     _uploadsDismiss?.cancel();
     for (final job in List.of(streamUploadJobs)) {
       job.removeListener(_streamUploadChanged);

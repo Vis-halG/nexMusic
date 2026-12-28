@@ -5,23 +5,15 @@ import 'package:nex_music/music_provider.dart';
 import 'package:nex_music/music_discovery.dart';
 
 void main() {
-  test('live combined discovery and both radio providers', () async {
+  test('live JioSaavn discovery, radio and streams', () async {
     final jio = JioSaavnProvider();
-    final yt = YouTubeMusicProvider();
-    final video = YouTubeVideoProvider();
-    final discovery = MusicDiscovery([jio, yt, video]);
+    final discovery = MusicDiscovery([jio]);
     final home = await discovery.browse(limit: 8);
     expect(home.unavailable, isEmpty);
-    expect(home.songs.map((s) => s.providerId).toSet(), {
-      'jiosaavn',
-      'ytmusic',
-    });
+    expect(home.songs.map((s) => s.providerId).toSet(), {'jiosaavn'});
     final found = await discovery.browse(query: 'Arijit Singh', limit: 4);
-    expect(found.songs.map((s) => s.providerId).toSet(), {
-      'jiosaavn',
-      'ytmusic',
-    });
-    for (final provider in [jio, yt]) {
+    expect(found.songs.map((s) => s.providerId).toSet(), {'jiosaavn'});
+    for (final provider in [jio]) {
       final seed = found.songs.firstWhere((s) => s.providerId == provider.id);
       final radio = await provider.loadRadio(seed.sourceId, limit: 8);
       expect(radio, isNotEmpty, reason: '${provider.displayName} radio');
@@ -53,13 +45,5 @@ void main() {
         client.close(force: true);
       }
     }
-    expect(
-      (await discovery.browse(
-        videos: true,
-        query: 'Arijit Singh',
-        limit: 4,
-      )).songs,
-      isNotEmpty,
-    );
   }, timeout: const Timeout(Duration(minutes: 3)));
 }

@@ -36,6 +36,7 @@ import 'music_longform.dart';
 import 'music_portability.dart';
 import 'music_catalog.dart';
 import 'music_artists.dart';
+import 'music_movies.dart';
 import 'music_social.dart';
 import 'song_selection.dart';
 import 'music_sharing.dart';
@@ -88,21 +89,6 @@ String _fileSize(int bytes) => bytes >= 1024 * 1024
     : '${(bytes / 1024).ceil()} KB';
 
 String _fileName(String filePath) => filePath.split(RegExp(r'[\\/]')).last;
-
-IconData _mediaIcon(SavedMedia item) => switch (item.kind) {
-  'audio' => Icons.music_note_rounded,
-  'video' => Icons.play_arrow_rounded,
-  _ => Icons.link_rounded,
-};
-
-String _mediaSubtitle(MusicController music, SavedMedia item) {
-  final type = switch (item.kind) {
-    'audio' => 'Audio',
-    'video' => 'Video',
-    _ => 'Link',
-  };
-  return music.isDownloaded(item) ? '$type · Offline' : type;
-}
 
 void _push(BuildContext context, Widget screen) {
   Navigator.of(context).push<void>(
@@ -670,18 +656,6 @@ Future<MusicCategory?> _createCategory(BuildContext context) async {
   return music.createCategory(name);
 }
 
-Future<MediaFolder?> _createFolder(BuildContext context) async {
-  final music = context.read<MusicController>();
-  final name = await _nameDialog(
-    context,
-    title: 'New folder',
-    action: 'Create',
-    hint: 'e.g. Workout clips',
-  );
-  if (name == null) return null;
-  return music.createMediaFolder(name);
-}
-
 /// Native Android helpers for trimming and extracting audio.
 const _mediaTools = MethodChannel('com.thenex.nexmusic/media_tools');
 
@@ -717,18 +691,16 @@ Future<bool> _trimUpload(BuildContext context, UploadItem item) async {
 // Shared widgets
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Rounded choice used for categories, folders and "new" actions.
+/// Rounded choice used for categories and "new" actions.
 class _Pill extends StatelessWidget {
   const _Pill({
     required this.label,
     required this.onTap,
     this.selected = false,
     this.icon,
-    this.onLongPress,
   });
   final String label;
   final VoidCallback onTap;
-  final VoidCallback? onLongPress;
   final bool selected;
   final IconData? icon;
 
@@ -750,7 +722,6 @@ class _Pill extends StatelessWidget {
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: onTap,
-            onLongPress: onLongPress,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 14),
               child: Row(
@@ -1603,48 +1574,25 @@ class _MusicShellState extends State<MusicShell> with WidgetsBindingObserver {
     ];
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      if (media.isEmpty) {
-        final youtube = youtubeLinkIn(items.first.path);
-        if (youtube != null && _webViewSupported) {
-          _push(context, UploadScreen(sharedLink: youtube));
-        } else {
-          _push(context, SharedImportScreen(source: items.first.path));
-        }
+      if (media.isNotEmpty) {
+        _push(context, UploadScreen(initialPaths: media));
         return;
       }
-      _sheet(
-        context,
-        title: media.length == 1
-            ? 'Add shared file'
-            : 'Add ${media.length} shared files',
-        (sheetContext) => [
-          ListTile(
-            leading: const Icon(Icons.public_rounded),
-            title: const Text('Upload for everyone'),
-            subtitle: const Text('Choose a category and share it'),
-            onTap: () {
-              Navigator.pop(sheetContext);
-              _push(context, UploadScreen(initialPaths: media));
-            },
+      final text = items.first.path.trim();
+      final youtube = youtubeLinkIn(text);
+      final link = Uri.tryParse(text);
+      if (youtube != null && _webViewSupported) {
+        _push(context, UploadScreen(sharedLink: youtube));
+      } else if (_webViewSupported &&
+          (link?.scheme == 'https' || link?.scheme == 'http')) {
+        _push(context, NexBrowserScreen(sharedLink: text));
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Share an audio file or a web link to nexMusic.'),
           ),
-          if (media.length == 1)
-            ListTile(
-              leading: const Icon(Icons.lock_outline_rounded),
-              title: const Text('Keep privately'),
-              subtitle: const Text('Trim it or save the original for yourself'),
-              onTap: () {
-                Navigator.pop(sheetContext);
-                _push(
-                  context,
-                  OwnedMediaEditorScreen(
-                    source: media.first,
-                    suggestedName: _fileName(media.first),
-                  ),
-                );
-              },
-            ),
-        ],
-      );
+        );
+      }
     });
   }
 
@@ -2495,12 +2443,12 @@ class _SpotifyHomeViewState extends State<_SpotifyHomeView> {
                 ),
               ),
 
-          // Recommendations from both online music catalogues.
+          // Recommendations from the JioSaavn catalogue.
           if (onlineSongs.isNotEmpty)
             SliverToBoxAdapter(
               child: _SpotifySection(
                 title: 'Music Highlights',
-                subtitle: 'JioSaavn + YouTube Music',
+                subtitle: 'Fresh from JioSaavn',
                 songs: onlineSongs,
               ),
             ),
@@ -2653,6 +2601,7 @@ class _SpotifyStreamViewState extends State<_SpotifyStreamView> {
     'For you',
     'Trending',
     'Artists',
+    'Movies',
     'Quick Picks',
     'Energize',
     'Relax',
@@ -2685,15 +2634,17 @@ class _SpotifyStreamViewState extends State<_SpotifyStreamView> {
       : _category == 'For you' ||
             _category == 'Trending' ||
             _category == 'Artists' ||
+            _category == 'Movies' ||
             _category == 'Quick Picks'
       ? ''
       : '${context.read<MusicController>().personal.settings.language == 'Any' || _category == 'Punjabi' || _category == 'Bollywood' ? '' : '${context.read<MusicController>().personal.settings.language} '}$_category songs';
 
-  // Artists lists the people in the For you feed.
+  // Artists and Movies group the songs in the For you feed.
   bool get _personalized =>
       _search.text.trim().isEmpty &&
       (_category == 'For you' ||
           _category == 'Artists' ||
+          _category == 'Movies' ||
           _category == 'Quick Picks');
 
   Future<void> _load({bool more = false, bool refresh = false}) async {
@@ -2871,6 +2822,8 @@ class _SpotifyStreamViewState extends State<_SpotifyStreamView> {
     final artists = _search.text.trim().isEmpty && _category == 'Artists'
         ? _artistsIn(tracks)
         : null;
+    // Movies also groups search results, so a film can be searched by name.
+    final movies = _category == 'Movies' ? groupSongsByMovie(tracks) : null;
     return NotificationListener<ScrollNotification>(
       onNotification: (scrollInfo) {
         if (scrollInfo.depth == 0 && scrollInfo.metrics.axis == Axis.vertical) {
@@ -2917,7 +2870,9 @@ class _SpotifyStreamViewState extends State<_SpotifyStreamView> {
                     controller: _search,
                     onChanged: _onSearch,
                     decoration: InputDecoration(
-                      hintText: 'Search songs and artists',
+                      hintText: _category == 'Movies'
+                          ? 'Search movies'
+                          : 'Search songs and artists',
                       prefixIcon: const Icon(Icons.search_rounded),
                       suffixIcon: _search.text.isEmpty
                           ? null
@@ -2967,9 +2922,11 @@ class _SpotifyStreamViewState extends State<_SpotifyStreamView> {
                         : _category == 'For you'
                         ? 'Made for your next listen'
                         : _category,
-                    _personalized
+                    movies != null
+                        ? 'Songs grouped by the film they come from'
+                        : _personalized
                         ? 'Based on your favourites and listening'
-                        : 'A mix from JioSaavn and YouTube Music',
+                        : 'Fresh from JioSaavn',
                   ),
                   if (tracks.isEmpty)
                     Padding(
@@ -2987,6 +2944,18 @@ class _SpotifyStreamViewState extends State<_SpotifyStreamView> {
                             child: const Text('Retry'),
                           ),
                         ],
+                      ),
+                    )
+                  else if (movies != null &&
+                      movies.isEmpty &&
+                      !_loading &&
+                      !_loadingMore)
+                    Padding(
+                      padding: const EdgeInsets.all(32),
+                      child: Text(
+                        'No movie songs here yet. Search a movie name or pull down to refresh.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: scheme.onSurfaceVariant),
                       ),
                     ),
                 ],
@@ -3011,6 +2980,20 @@ class _SpotifyStreamViewState extends State<_SpotifyStreamView> {
                 ),
               ),
             )
+          else if (movies != null)
+            SliverList.builder(
+              itemCount: movies.length,
+              itemBuilder: (_, index) => Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: _MovieTile(
+                  movie: movies[index],
+                  onTap: () => _push(
+                    context,
+                    ArtistAlbumScreen(song: movies[index].seed, album: true),
+                  ),
+                ),
+              ),
+            )
           else
             SliverList.builder(
               itemCount: tracks.length,
@@ -3026,7 +3009,7 @@ class _SpotifyStreamViewState extends State<_SpotifyStreamView> {
                 if (showHome && similar.isNotEmpty)
                   _SpotifySection(
                     title: 'Similar to $_similarTitle',
-                    subtitle: 'Recommendations across both providers',
+                    subtitle: 'Recommendations from JioSaavn',
                     songs: similar,
                   ),
                 if (_loadingMore || (_loading && tracks.isNotEmpty))
@@ -3279,6 +3262,81 @@ class _ArtistTile extends StatelessWidget {
                 context.read<MusicController>().playSelectedSongs(
                   artist.tracks,
                 ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A film row: square cover, name, song count and a play button.
+class _MovieTile extends StatelessWidget {
+  const _MovieTile({required this.movie, required this.onTap});
+  final MusicMovie movie;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final artwork = movie.artworkUrl;
+    const placeholder = Center(
+      child: Icon(Icons.movie_outlined, color: NexMusic.violet, size: 22),
+    );
+    final count = movie.tracks.length;
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+        child: Row(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Container(
+                width: 44,
+                height: 44,
+                color: NexMusic.violet.withValues(alpha: 0.14),
+                child: artwork.isEmpty
+                    ? placeholder
+                    : Image.network(
+                        artwork,
+                        fit: BoxFit.cover,
+                        cacheWidth:
+                            (44 * MediaQuery.devicePixelRatioOf(context))
+                                .ceil(),
+                        errorBuilder: (_, _, _) => placeholder,
+                      ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    movie.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  Text(
+                    '$count song${count == 1 ? '' : 's'}',
+                    style: TextStyle(color: _muted(context), fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              tooltip: 'Play ${movie.name}',
+              icon: const Icon(Icons.play_arrow_rounded),
+              color: NexMusic.violet,
+              onPressed: () => unawaited(
+                context.read<MusicController>().playSelectedSongs(movie.tracks),
               ),
             ),
           ],
@@ -6283,12 +6341,6 @@ class ProfileScreen extends StatelessWidget {
         const PersonalLibraryPanel(),
         const Divider(),
         _NavRow(
-          icon: Icons.lock_outline_rounded,
-          title: 'Private library',
-          trailing: '${music.savedMedia.length}',
-          onTap: () => _push(context, const PrivateLibraryScreen()),
-        ),
-        _NavRow(
           icon: Icons.insights_rounded,
           title: 'Advance',
           subtitle: 'Cloudinary songs, storage & playback usage',
@@ -6421,759 +6473,6 @@ class SongListScreen extends StatelessWidget {
               itemBuilder: (_, i) => SongTile(song: songs[i], queue: songs),
             ),
       bottomNavigationBar: const MiniPlayer(),
-    );
-  }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Private library
-// ─────────────────────────────────────────────────────────────────────────────
-
-class PrivateLibraryScreen extends StatefulWidget {
-  const PrivateLibraryScreen({super.key});
-
-  @override
-  State<PrivateLibraryScreen> createState() => _PrivateLibraryScreenState();
-}
-
-class _PrivateLibraryScreenState extends State<PrivateLibraryScreen> {
-  String? _folderId;
-
-  Future<void> _newFolder() async {
-    final folder = await _createFolder(context);
-    if (!mounted || folder == null) return;
-    setState(() => _folderId = folder.id);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final music = context.watch<MusicController>();
-    final folders = music.mediaFolders;
-    final selected = folders.any((folder) => folder.id == _folderId)
-        ? _folderId
-        : null;
-    final items = selected == null
-        ? music.savedMedia
-        : music.savedMedia.where((item) => item.folderId == selected).toList();
-    return Scaffold(
-      extendBody: true,
-      appBar: AppBar(
-        title: const Text('Private library'),
-        actions: [
-          IconButton(
-            tooltip: 'Add',
-            onPressed: () => _showImportMenu(context),
-            icon: const Icon(Icons.add_rounded),
-          ),
-          const SizedBox(width: 4),
-        ],
-      ),
-      body: Column(
-        children: [
-          SizedBox(
-            height: 52,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.fromLTRB(20, 8, 12, 8),
-              children: [
-                _Pill(
-                  label: 'All',
-                  selected: selected == null,
-                  onTap: () => setState(() => _folderId = null),
-                ),
-                for (final folder in folders)
-                  _Pill(
-                    label: folder.name,
-                    selected: selected == folder.id,
-                    onTap: () => setState(() => _folderId = folder.id),
-                    onLongPress: () => _folderActions(context, folder),
-                  ),
-                _Pill(
-                  icon: Icons.add_rounded,
-                  label: 'Folder',
-                  onTap: _newFolder,
-                ),
-              ],
-            ),
-          ),
-          Expanded(
-            child: items.isEmpty
-                ? const _EmptyState(
-                    icon: Icons.lock_outline_rounded,
-                    title: 'Nothing saved yet',
-                    subtitle:
-                        'Save links or keep your own files here. Only you can see them.',
-                  )
-                : ListView.builder(
-                    padding: EdgeInsets.only(bottom: 24 + _behindBars(context)),
-                    itemCount: items.length,
-                    itemBuilder: (context, i) => _PrivateTile(item: items[i]),
-                  ),
-          ),
-        ],
-      ),
-      bottomNavigationBar: const MiniPlayer(),
-    );
-  }
-}
-
-class _PrivateTile extends StatelessWidget {
-  const _PrivateTile({required this.item});
-  final SavedMedia item;
-
-  @override
-  Widget build(BuildContext context) {
-    final music = context.read<MusicController>();
-    return ListTile(
-      contentPadding: const EdgeInsets.only(left: 20, right: 8),
-      leading: _Thumb(icon: _mediaIcon(item)),
-      title: Text(
-        item.title,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: const TextStyle(fontWeight: FontWeight.w500),
-      ),
-      subtitle: Text(
-        _mediaSubtitle(music, item),
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(color: _muted(context), fontSize: 12),
-      ),
-      trailing: IconButton(
-        tooltip: 'More',
-        onPressed: () => _privateActions(context, item),
-        icon: Icon(Icons.more_vert_rounded, color: _muted(context)),
-      ),
-      onTap: () => _openPrivate(context, item),
-    );
-  }
-}
-
-Future<void> _openPrivate(BuildContext context, SavedMedia item) async {
-  if (item.kind == 'link') {
-    final url = item.sourceUrl;
-    if (url == null) return;
-    if (_webViewSupported) {
-      _push(context, NexBrowserScreen(sharedLink: url));
-      return;
-    }
-    await Clipboard.setData(ClipboardData(text: url));
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('Link copied.')));
-    return;
-  }
-  final song = await context.read<MusicController>().privateSong(item);
-  if (song == null || !context.mounted) return;
-  _openSong(context, song, queue: [song]);
-}
-
-Future<void> _privateActions(BuildContext context, SavedMedia item) {
-  final music = context.read<MusicController>();
-  final downloaded = music.isDownloaded(item);
-  return _sheet(
-    context,
-    title: item.title,
-    (sheetContext) => [
-      if (item.kind != 'link')
-        ListTile(
-          leading: const Icon(Icons.playlist_add),
-          title: const Text('Add to personal playlist'),
-          onTap: () async {
-            Navigator.pop(sheetContext);
-            final track = await music.privateSong(item);
-            if (track != null && context.mounted) {
-              await _choosePlaylist(context, track);
-            }
-          },
-        ),
-      ListTile(
-        leading: const Icon(Icons.edit_outlined),
-        title: const Text('Edit or move'),
-        onTap: () {
-          Navigator.pop(sheetContext);
-          _push(context, SavedMediaEditorScreen(item: item));
-        },
-      ),
-      if (item.storagePath != null && !downloaded && !kIsWeb)
-        ListTile(
-          leading: const Icon(Icons.download_rounded),
-          title: const Text('Download offline'),
-          onTap: () {
-            Navigator.pop(sheetContext);
-            music.downloadMedia(item);
-          },
-        ),
-      if (downloaded)
-        ListTile(
-          leading: const Icon(Icons.offline_pin_outlined),
-          title: const Text('Remove offline copy'),
-          onTap: () {
-            Navigator.pop(sheetContext);
-            music.removeDownload(item);
-          },
-        ),
-      ListTile(
-        leading: const Icon(Icons.delete_outline_rounded),
-        title: const Text('Delete'),
-        onTap: () async {
-          Navigator.pop(sheetContext);
-          final confirmed = await _confirm(
-            context,
-            title: 'Delete "${item.title}"?',
-            body: item.storagePath == null
-                ? 'This saved link will be removed.'
-                : 'The cloud file and any offline copy will be removed.',
-            action: 'Delete',
-          );
-          if (confirmed) await music.deleteMedia(item);
-        },
-      ),
-    ],
-  );
-}
-
-Future<void> _folderActions(BuildContext context, MediaFolder folder) {
-  final music = context.read<MusicController>();
-  final count = music.savedMedia
-      .where((item) => item.folderId == folder.id)
-      .length;
-  final lastFolder = music.mediaFolders.length <= 1;
-  return _sheet(
-    context,
-    title: folder.name,
-    (sheetContext) => [
-      ListTile(
-        leading: const Icon(Icons.drive_file_rename_outline_rounded),
-        title: const Text('Rename'),
-        onTap: () async {
-          Navigator.pop(sheetContext);
-          final name = await _nameDialog(
-            context,
-            title: 'Rename folder',
-            action: 'Save',
-            initialValue: folder.name,
-          );
-          if (name != null) await music.updateMediaFolder(folder, name);
-        },
-      ),
-      ListTile(
-        enabled: count == 0 && !lastFolder,
-        leading: const Icon(Icons.delete_outline_rounded),
-        title: const Text('Delete'),
-        subtitle: Text(
-          count > 0
-              ? 'Move its $count item(s) first'
-              : lastFolder
-              ? 'Keep at least one folder'
-              : 'Folder is empty',
-        ),
-        onTap: () async {
-          Navigator.pop(sheetContext);
-          final confirmed = await _confirm(
-            context,
-            title: 'Delete "${folder.name}"?',
-            body: 'This folder will be removed.',
-            action: 'Delete',
-          );
-          if (confirmed) await music.deleteMediaFolder(folder);
-        },
-      ),
-    ],
-  );
-}
-
-void _showImportMenu(BuildContext context) {
-  _sheet(
-    context,
-    title: 'Add to private library',
-    (sheetContext) => [
-      ListTile(
-        leading: const Icon(Icons.link_rounded),
-        title: const Text('Save a link'),
-        subtitle: const Text('YouTube or any web page'),
-        onTap: () {
-          Navigator.pop(sheetContext);
-          _push(context, const SharedImportScreen(source: ''));
-        },
-      ),
-      ListTile(
-        leading: const Icon(Icons.content_cut_rounded),
-        title: const Text('Keep my own file'),
-        subtitle: const Text('Trim audio or save the original privately'),
-        onTap: () async {
-          Navigator.pop(sheetContext);
-          // Media types instead of extensions, as in UploadScreen._pickFiles.
-          final file = await FilePicker.pickFile(type: FileType.media);
-          final source = file?.path;
-          if (!context.mounted || file == null || source == null) return;
-          if (uploadKindFor(file.name) == null) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('Choose an audio or video file.')),
-            );
-            return;
-          }
-          _push(
-            context,
-            OwnedMediaEditorScreen(source: source, suggestedName: file.name),
-          );
-        },
-      ),
-    ],
-  );
-}
-
-class SharedImportScreen extends StatefulWidget {
-  const SharedImportScreen({super.key, required this.source});
-  final String source;
-
-  @override
-  State<SharedImportScreen> createState() => _SharedImportScreenState();
-}
-
-class _SharedImportScreenState extends State<SharedImportScreen> {
-  late final TextEditingController _urlController;
-  late final TextEditingController _titleController;
-  String? _folderId;
-  bool _saving = false;
-
-  @override
-  void initState() {
-    super.initState();
-    final incoming = widget.source.trim();
-    final url =
-        RegExp(
-          r'https?://\S+',
-        ).firstMatch(incoming)?.group(0)?.replaceAll(RegExp(r'[),.]+$'), '') ??
-        incoming;
-    _urlController = TextEditingController(text: url);
-    _titleController = TextEditingController(
-      text: incoming.isEmpty ? '' : 'Shared video',
-    );
-    if (incoming.isNotEmpty) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _openInBrowser());
-    }
-  }
-
-  Future<void> _openInBrowser() async {
-    final value = _urlController.text.trim();
-    final uri = Uri.tryParse(value);
-    if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Enter a valid web link first.')),
-      );
-      return;
-    }
-    await Clipboard.setData(ClipboardData(text: value));
-    if (!mounted) return;
-    if (_webViewSupported) {
-      _push(context, NexBrowserScreen(sharedLink: value));
-      return;
-    }
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Link copied. The browser is available on mobile.'),
-      ),
-    );
-  }
-
-  @override
-  void dispose() {
-    _urlController.dispose();
-    _titleController.dispose();
-    super.dispose();
-  }
-
-  Future<void> _saveLink() async {
-    final folderId = _folderId;
-    if (_urlController.text.trim().isEmpty || folderId == null) return;
-    setState(() => _saving = true);
-    final saved = await context.read<MusicController>().saveSharedLink(
-      url: _urlController.text.trim(),
-      title: _titleController.text.trim(),
-      folderId: folderId,
-    );
-    if (!mounted) return;
-    setState(() => _saving = false);
-    if (saved) Navigator.pop(context);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final folders = context.select<MusicController, List<MediaFolder>>(
-      (music) => music.mediaFolders,
-    );
-    final folderValid = folders.any((folder) => folder.id == _folderId);
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Save link'),
-        actions: [
-          IconButton(
-            tooltip: 'Open in browser',
-            onPressed: _openInBrowser,
-            icon: const Icon(Icons.open_in_new_rounded),
-          ),
-          const SizedBox(width: 4),
-        ],
-      ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
-        children: [
-          TextField(
-            controller: _urlController,
-            keyboardType: TextInputType.url,
-            decoration: const InputDecoration(labelText: 'Link'),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _titleController,
-            decoration: const InputDecoration(labelText: 'Title'),
-          ),
-          const SizedBox(height: 20),
-          _ChoicePicker(
-            label: 'Folder',
-            options: [
-              for (final folder in folders) (id: folder.id, name: folder.name),
-            ],
-            selectedId: _folderId,
-            onChanged: (id) => setState(() => _folderId = id),
-            onCreate: () async => (await _createFolder(context))?.id,
-            createLabel: 'New folder',
-          ),
-          const SizedBox(height: 24),
-          FilledButton(
-            onPressed: _saving || !folderValid ? null : _saveLink,
-            child: Text(_saving ? 'Saving…' : 'Save link'),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class SavedMediaEditorScreen extends StatefulWidget {
-  const SavedMediaEditorScreen({super.key, required this.item});
-  final SavedMedia item;
-
-  @override
-  State<SavedMediaEditorScreen> createState() => _SavedMediaEditorScreenState();
-}
-
-class _SavedMediaEditorScreenState extends State<SavedMediaEditorScreen> {
-  late final _titleController = TextEditingController(text: widget.item.title);
-  late final _urlController = TextEditingController(
-    text: widget.item.sourceUrl ?? '',
-  );
-  late String _folderId = widget.item.folderId;
-  bool _saving = false;
-
-  @override
-  void dispose() {
-    _titleController.dispose();
-    _urlController.dispose();
-    super.dispose();
-  }
-
-  Future<void> _save() async {
-    final music = context.read<MusicController>();
-    setState(() => _saving = true);
-    final saved = await music.updateMedia(
-      widget.item,
-      title: _titleController.text,
-      folderId: _folderId,
-      sourceUrl: widget.item.kind == 'link' ? _urlController.text : null,
-    );
-    if (!mounted) return;
-    setState(() => _saving = false);
-    if (saved) Navigator.pop(context);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final folders = context.select<MusicController, List<MediaFolder>>(
-      (music) => music.mediaFolders,
-    );
-    final isLink = widget.item.kind == 'link';
-    final folderValid = folders.any((folder) => folder.id == _folderId);
-    return Scaffold(
-      appBar: AppBar(title: const Text('Edit')),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
-        children: [
-          TextField(
-            controller: _titleController,
-            decoration: const InputDecoration(labelText: 'Title'),
-          ),
-          if (isLink) ...[
-            const SizedBox(height: 12),
-            TextField(
-              controller: _urlController,
-              keyboardType: TextInputType.url,
-              decoration: const InputDecoration(labelText: 'Link'),
-            ),
-          ],
-          const SizedBox(height: 20),
-          _ChoicePicker(
-            label: 'Folder',
-            options: [
-              for (final folder in folders) (id: folder.id, name: folder.name),
-            ],
-            selectedId: _folderId,
-            onChanged: (id) => setState(() => _folderId = id),
-            onCreate: () async => (await _createFolder(context))?.id,
-            createLabel: 'New folder',
-          ),
-          const SizedBox(height: 24),
-          FilledButton(
-            onPressed: _saving || !folderValid ? null : _save,
-            child: Text(_saving ? 'Saving…' : 'Save'),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class OwnedMediaEditorScreen extends StatefulWidget {
-  const OwnedMediaEditorScreen({
-    super.key,
-    required this.source,
-    required this.suggestedName,
-  });
-  final String source, suggestedName;
-
-  @override
-  State<OwnedMediaEditorScreen> createState() => _OwnedMediaEditorScreenState();
-}
-
-class _OwnedMediaEditorScreenState extends State<OwnedMediaEditorScreen> {
-  static const _mediaChannel = _mediaTools;
-  final _preview = AudioPlayer();
-  late final TextEditingController _titleController;
-  StreamSubscription<Duration>? _positionSub;
-  double _durationSeconds = 180, _startSeconds = 0, _endSeconds = 30;
-  String? _folderId, _error;
-  bool _permitted = false, _processing = false, _previewing = false;
-
-  @override
-  void initState() {
-    super.initState();
-    final baseName = widget.suggestedName.replaceAll(RegExp(r'\.[^.]+$'), '');
-    _titleController = TextEditingController(text: baseName);
-    _positionSub = _preview.positionStream.listen((position) {
-      if (position.inMilliseconds >= _endSeconds * 1000 && _preview.playing) {
-        _preview.pause();
-        if (mounted) setState(() => _previewing = false);
-      }
-    });
-    _loadPreview();
-  }
-
-  Future<void> _loadPreview() async {
-    try {
-      final foundDuration = await _preview.setUrl(widget.source);
-      if (!mounted || foundDuration == null) return;
-      setState(() {
-        _durationSeconds = math.max(1, foundDuration.inMilliseconds / 1000);
-        _endSeconds = math.min(_durationSeconds, 30);
-      });
-    } catch (_) {
-      if (mounted) {
-        setState(
-          () => _error =
-              'Preview unavailable; extraction may still work on Android.',
-        );
-      }
-    }
-  }
-
-  Future<void> _togglePreview() async {
-    if (_preview.playing) {
-      await _preview.pause();
-      if (!mounted) return;
-      setState(() => _previewing = false);
-      return;
-    }
-    await _preview.seek(Duration(milliseconds: (_startSeconds * 1000).round()));
-    if (!mounted) return;
-    _preview.play();
-    setState(() => _previewing = true);
-  }
-
-  Future<void> _processAndSave() async {
-    final folderId = _folderId;
-    if (!_permitted || folderId == null) return;
-    setState(() {
-      _processing = true;
-      _error = null;
-    });
-    try {
-      await _preview.pause();
-      final exportPath = await _mediaChannel
-          .invokeMethod<String>('extractAndTrimAudio', {
-            'source': widget.source,
-            'startMs': (_startSeconds * 1000).round(),
-            'endMs': (_endSeconds * 1000).round(),
-          });
-      if (exportPath == null) throw StateError('No export was created.');
-      if (!mounted) return;
-      final uploaded = await context.read<MusicController>().uploadOwnedAudio(
-        filePath: exportPath,
-        title: _titleController.text.trim().isEmpty
-            ? 'Imported audio'
-            : _titleController.text.trim(),
-        folderId: folderId,
-      );
-      if (mounted && uploaded) Navigator.pop(context);
-    } on PlatformException catch (e) {
-      if (mounted) setState(() => _error = e.message ?? e.code);
-    } catch (e) {
-      if (mounted) setState(() => _error = '$e');
-    } finally {
-      if (mounted) setState(() => _processing = false);
-    }
-  }
-
-  Future<void> _uploadOriginal() async {
-    final folderId = _folderId;
-    if (!_permitted || folderId == null) return;
-    final ext = widget.suggestedName.split('.').last.toLowerCase();
-    final isVideo = const {'mp4', 'mov'}.contains(ext);
-    final contentType = switch (ext) {
-      'mov' => 'video/quicktime',
-      'mp4' => 'video/mp4',
-      'mp3' => 'audio/mpeg',
-      'aac' => 'audio/aac',
-      _ => 'audio/mp4',
-    };
-    setState(() {
-      _processing = true;
-      _error = null;
-    });
-    try {
-      await _preview.pause();
-      if (!mounted) return;
-      final uploaded = await context.read<MusicController>().uploadOwnedMedia(
-        filePath: widget.source,
-        title: _titleController.text.trim().isEmpty
-            ? 'Imported media'
-            : _titleController.text.trim(),
-        folderId: folderId,
-        kind: isVideo ? 'video' : 'audio',
-        contentType: contentType,
-      );
-      if (mounted && uploaded) Navigator.pop(context);
-    } catch (e) {
-      if (mounted) setState(() => _error = '$e');
-    } finally {
-      if (mounted) setState(() => _processing = false);
-    }
-  }
-
-  @override
-  void dispose() {
-    _positionSub?.cancel();
-    _preview.dispose();
-    _titleController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final folders = context.select<MusicController, List<MediaFolder>>(
-      (music) => music.mediaFolders,
-    );
-    final canSave =
-        _permitted &&
-        !_processing &&
-        folders.any((folder) => folder.id == _folderId);
-    String at(double seconds) =>
-        _time(Duration(milliseconds: (seconds * 1000).round()));
-    return Scaffold(
-      appBar: AppBar(title: const Text('Keep privately')),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
-        children: [
-          TextField(
-            controller: _titleController,
-            decoration: const InputDecoration(labelText: 'Title'),
-          ),
-          const SizedBox(height: 24),
-          Row(
-            children: [
-              const Text('Trim', style: TextStyle(fontWeight: FontWeight.w600)),
-              const Spacer(),
-              Text(
-                '${at(_startSeconds)} – ${at(_endSeconds)}',
-                style: TextStyle(color: _muted(context), fontSize: 13),
-              ),
-            ],
-          ),
-          RangeSlider(
-            values: RangeValues(_startSeconds, _endSeconds),
-            min: 0,
-            max: _durationSeconds,
-            divisions: math.max(1, _durationSeconds.round()),
-            labels: RangeLabels(at(_startSeconds), at(_endSeconds)),
-            onChanged: (values) => setState(() {
-              _startSeconds = values.start;
-              _endSeconds = values.end;
-            }),
-          ),
-          OutlinedButton.icon(
-            onPressed: _togglePreview,
-            icon: Icon(
-              _previewing ? Icons.pause_rounded : Icons.play_arrow_rounded,
-            ),
-            label: Text(_previewing ? 'Pause' : 'Preview selection'),
-          ),
-          const SizedBox(height: 24),
-          _ChoicePicker(
-            label: 'Folder',
-            options: [
-              for (final folder in folders) (id: folder.id, name: folder.name),
-            ],
-            selectedId: _folderId,
-            onChanged: (id) => setState(() => _folderId = id),
-            onCreate: () async => (await _createFolder(context))?.id,
-            createLabel: 'New folder',
-          ),
-          const SizedBox(height: 12),
-          CheckboxListTile(
-            contentPadding: EdgeInsets.zero,
-            controlAffinity: ListTileControlAffinity.leading,
-            value: _permitted,
-            onChanged: (value) => setState(() => _permitted = value ?? false),
-            title: const Text(
-              'I own this media or have permission to process it',
-              style: TextStyle(fontSize: 14),
-            ),
-          ),
-          if (_error != null)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: Text(
-                _error!,
-                style: TextStyle(
-                  color: Theme.of(context).colorScheme.error,
-                  fontSize: 13,
-                ),
-              ),
-            ),
-          const SizedBox(height: 8),
-          FilledButton(
-            onPressed: canSave ? _processAndSave : null,
-            child: Text(_processing ? 'Processing…' : 'Trim & save audio'),
-          ),
-          const SizedBox(height: 12),
-          OutlinedButton(
-            onPressed: canSave ? _uploadOriginal : null,
-            child: const Text('Save original file'),
-          ),
-        ],
-      ),
     );
   }
 }

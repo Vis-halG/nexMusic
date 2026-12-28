@@ -134,6 +134,30 @@ object NexPhone {
                 }
                 return
             }
+            "musicFolderReady" -> {
+                result.success(MusicFolder.ready(context))
+                return
+            }
+            "saveToMusicFolder" -> {
+                val source = call.argument<String>("path")
+                val name = call.argument<String>("name")
+                val mime = call.argument<String>("mime")
+                if (source.isNullOrEmpty() || name.isNullOrEmpty() || mime.isNullOrEmpty()) {
+                    result.error("INVALID_ARGUMENTS", "A file, a name and a type are needed.", null)
+                    return
+                }
+                musicSaver.execute {
+                    try {
+                        val saved = MusicFolder.save(context, File(source), name, mime)
+                        mainThread.post { result.success(saved) }
+                    } catch (error: Exception) {
+                        mainThread.post {
+                            result.error("SAVE_FAILED", error.message ?: "The song could not be saved in Music.", null)
+                        }
+                    }
+                }
+                return
+            }
             "copyToCache" -> {
                 copyInBackground(context, call.argument<String>("uri"), call.argument<String>("name"), result)
                 return
@@ -216,6 +240,9 @@ object NexPhone {
 
     private val mainThread = Handler(Looper.getMainLooper())
     private val artistReader = Executors.newFixedThreadPool(3)
+
+    /** One save at a time, so two songs with the same name get distinct files. */
+    private val musicSaver = Executors.newSingleThreadExecutor()
 
     /**
      * Name, size and URI of a chosen file. Keeps read access so the file can

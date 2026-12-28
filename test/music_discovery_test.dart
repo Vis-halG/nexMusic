@@ -76,60 +76,52 @@ void main() {
     },
   );
   test(
-    'one unavailable provider preserves the other results and reports the failure',
+    'an unavailable catalogue is reported and its failure is not cached',
     () async {
-      final jio = FakeMusicProvider('jiosaavn', [], fail: true);
-      final youtube = FakeMusicProvider('ytmusic', [track('ytmusic', 'ok')]);
-      final discovery = MusicDiscovery([jio, youtube]);
+      final jio = FakeMusicProvider('jiosaavn', [
+        track('jiosaavn', 'ok'),
+      ], fail: true);
+      final discovery = MusicDiscovery([jio]);
       final result = await discovery.browse();
-      expect(result.songs.single.sourceId, 'ok');
+      expect(result.songs, isEmpty);
       expect(result.unavailable, ['jiosaavn']);
       jio.fail = false;
+      expect((await discovery.browse()).songs.single.sourceId, 'ok');
       await discovery.browse();
-      expect(jio.calls, 2); // failed responses are not cached
-      expect(youtube.calls, 1);
+      expect(jio.calls, 2); // failed responses are not cached, others are
     },
   );
-  test('videos never leak into the merged songs feed', () async {
+  test('only JioSaavn feeds browsing and there is no video feed', () async {
+    final retired = FakeMusicProvider('ytmusic', [track('ytmusic', 'old')]);
     final discovery = MusicDiscovery([
       FakeMusicProvider('jiosaavn', [track('jiosaavn', 'audio')]),
-      FakeMusicProvider('ytvideo', [track('ytvideo', 'video', kind: 'video')]),
+      retired,
     ]);
-    expect((await discovery.browse()).songs.single.isVideo, false);
-    expect((await discovery.browse(videos: true)).songs.single.isVideo, true);
+    expect((await discovery.browse()).songs.single.id, 'jiosaavn:audio');
+    expect((await discovery.browse(videos: true)).songs, isEmpty);
+    expect(retired.calls, 0);
+  });
+  test('radio excludes the seed and keeps JioSaavn recommendations', () async {
+    final seed = track('jiosaavn', 'seed');
+    final jio = FakeMusicProvider('jiosaavn', [
+      seed,
+      track('jiosaavn', 'jio-radio'),
+    ]);
+    final songs = await MusicDiscovery([jio]).radio(seed);
+    expect(jio.radioSeed, 'seed');
+    expect(songs.map((s) => s.id), ['jiosaavn:jio-radio']);
   });
   test(
-    'radio maps seeds to each provider, excludes seed and mixes recommendations',
+    'radio for a song saved from YouTube starts from its JioSaavn recording',
     () async {
-      final seed = track('jiosaavn', 'seed');
+      final seed = track('ytmusic', 'seed');
       final jio = FakeMusicProvider('jiosaavn', [
-        seed,
+        track('jiosaavn', 'jio-match', title: 'seed'),
         track('jiosaavn', 'jio-radio'),
       ]);
-      final yt = FakeMusicProvider('ytmusic', [
-        track('ytmusic', 'yt-match', title: 'seed'),
-        track('ytmusic', 'yt-radio'),
-      ]);
-      final songs = await MusicDiscovery([jio, yt]).radio(seed);
-      expect(jio.radioSeed, 'seed');
-      expect(yt.radioSeed, 'yt-match');
-      expect(songs.any((s) => s.id == seed.id), false);
-      expect(songs.map((s) => s.providerId).toSet(), {'jiosaavn', 'ytmusic'});
-    },
-  );
-  test(
-    'exhausted YouTube pagination does not invent a different search query',
-    () async {
-      var calls = 0;
-      final provider = YouTubeMusicProvider(
-        postJson: (_, _, _) async {
-          calls++;
-          return {};
-        },
-      );
-      await provider.searchSongs('My song');
-      expect(await provider.searchSongs('My song', page: 2), isEmpty);
-      expect(calls, 1);
+      final songs = await MusicDiscovery([jio]).radio(seed);
+      expect(jio.radioSeed, 'jio-match');
+      expect(songs.map((s) => s.id), ['jiosaavn:jio-radio']);
     },
   );
   test(

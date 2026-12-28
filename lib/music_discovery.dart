@@ -127,13 +127,10 @@ class MusicDiscovery {
     int limit = 20,
     void Function(MusicFeedResult result)? onUpdate,
   }) async {
-    final selected = providers
-        .where(
-          (p) => videos
-              ? p.id == 'ytvideo'
-              : p.id == 'jiosaavn' || p.id == 'ytmusic',
-        )
-        .toList();
+    // JioSaavn is the only catalogue; there is no video source any more.
+    final selected = videos
+        ? <MusicProvider>[]
+        : providers.where((p) => p.id == 'jiosaavn').toList();
     final failures = <String>[];
     final ready = <List<Song>>[];
     final lists = await Future.wait(
@@ -168,13 +165,7 @@ class MusicDiscovery {
     void Function(List<Song>)? onUpdate,
   }) async {
     if (limit <= 0) return [];
-    final selected =
-        providers.where((p) => p.id == 'jiosaavn' || p.id == 'ytmusic').toList()
-          ..sort(
-            (a, b) => (b.id == seed.providerId ? 1 : 0).compareTo(
-              a.id == seed.providerId ? 1 : 0,
-            ),
-          );
+    final selected = providers.where((p) => p.id == 'jiosaavn').toList();
     final ready = <List<Song>>[];
     final lists = await Future.wait(
       selected.map((provider) async {
@@ -183,8 +174,7 @@ class MusicDiscovery {
             'radio:${provider.id}:${seed.id}:$limit',
             () async {
               var sourceId = seed.sourceId;
-              if (seed.providerId != provider.id &&
-                  !(seed.providerId == 'ytvideo' && provider.id == 'ytmusic')) {
+              if (seed.providerId != provider.id) {
                 final matches = await provider.searchSongs(
                   '${seed.title} ${seed.artist}'.trim(),
                   limit: 5,

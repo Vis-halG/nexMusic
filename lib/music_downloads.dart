@@ -28,6 +28,45 @@ class MusicDownload {
   String? error;
 }
 
+/// Audio types a download may be saved as in the shared Music folder.
+const _musicTypes = {
+  '.mp3': 'audio/mpeg',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.wav': 'audio/x-wav',
+  '.flac': 'audio/flac',
+  '.ogg': 'audio/ogg',
+  '.oga': 'audio/ogg',
+  '.opus': 'audio/ogg',
+  '.amr': 'audio/amr',
+  '.3ga': 'audio/3gpp',
+  '.mka': 'audio/x-matroska',
+  '.aif': 'audio/x-aiff',
+  '.aiff': 'audio/x-aiff',
+};
+
+/// The file name a downloaded song gets in Music/nexMusic, such as
+/// "Tum Hi Ho - Arijit Singh.m4a". JioSaavn sends AAC audio in an .mp4
+/// container, which is an .m4a file. Null when the type is not audio.
+String? musicFileName(Song song, String filePath) {
+  var extension = path.extension(filePath).toLowerCase();
+  if (extension == '.mp4') extension = '.m4a';
+  if (!_musicTypes.containsKey(extension)) return null;
+  final artist = song.artist.trim();
+  var name = [song.title.trim(), if (artist.isNotEmpty) artist]
+      .join(' - ')
+      .replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1F]'), ' ')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .replaceFirst(RegExp(r'^[\s.]+'), '')
+      .trim();
+  if (name.length > 120) name = name.substring(0, 120).trim();
+  return '${name.isEmpty ? 'nexMusic song' : name}$extension';
+}
+
+/// The MIME type of a file named by [musicFileName].
+String musicMimeType(String fileName) =>
+    _musicTypes[path.extension(fileName).toLowerCase()] ?? 'audio/mpeg';
+
 class MusicDownloads extends ChangeNotifier {
   MusicDownloads({
     required this.prefs,
@@ -39,6 +78,8 @@ class MusicDownloads extends ChangeNotifier {
     required this.headers,
     required this.onSaved,
     this.onProgress,
+    this.publish,
+    this.prepare,
     Future<bool> Function()? wifiCheck,
     HttpClient Function()? clientFactory,
     Future<Directory> Function()? documentsDirectory,
@@ -89,6 +130,14 @@ class MusicDownloads extends ChangeNotifier {
   final Map<String, String> Function(Song song) headers;
   final void Function() onSaved;
   final void Function(MusicDownload job)? onProgress;
+
+  /// Moves a finished download somewhere the listener can see it, such as
+  /// Music/nexMusic, and returns its new path. Without it, or when it fails
+  /// or returns null, the file stays in the app's own storage.
+  final Future<String?> Function(File file, Song song)? publish;
+
+  /// Runs before songs are queued, e.g. to ask for storage access once.
+  final Future<void> Function()? prepare;
   final Future<bool> Function() _wifiCheck;
   final HttpClient Function() _clientFactory;
   final Future<Directory> Function() _documentsDirectory;
@@ -117,6 +166,11 @@ class MusicDownloads extends ChangeNotifier {
       throw UnsupportedError(
         'Offline downloads are available in the installed app.',
       );
+    }
+    try {
+      await prepare?.call();
+    } catch (_) {
+      // Downloads still work in the app's own storage.
     }
     for (final song in songs) {
       if (song.isLocal ||
@@ -247,9 +301,7 @@ class MusicDownloads extends ChangeNotifier {
       final directory = Directory(path.join(docs.path, 'offline_songs', scope));
       await directory.create(recursive: true);
       final id = musicStorageId(job.song.id);
-      final ext = job.song.providerId.startsWith('yt')
-          ? '.mp4'
-          : path.extension(uri.path);
+      final ext = path.extension(uri.path);
       final file = File(
         path.join(
           directory.path,
@@ -313,7 +365,22 @@ class MusicDownloads extends ChangeNotifier {
       if (_disposed || job.status != MusicDownloadStatus.downloading) return;
       await partial.rename(file.path);
       partial = null;
-      paths[job.song.id] = file.path;
+      var saved = file.path;
+      final publish = this.publish;
+      if (publish != null && !job.song.isVideo) {
+        try {
+          final public = await publish(file, job.song);
+          if (public != null && public.isNotEmpty && public != file.path) {
+            saved = public;
+            try {
+              await file.delete();
+            } on FileSystemException catch (_) {}
+          }
+        } catch (_) {
+          // The copy in the app's storage still plays.
+        }
+      }
+      paths[job.song.id] = saved;
       tracks[job.song.id] = job.song;
       await prefs.setString(storageKey, jsonEncode(paths));
       bytesOnDisk += job.bytes;
@@ -426,8 +493,12 @@ class MusicDownloads extends ChangeNotifier {
     final location = paths.remove(id);
     tracks.remove(id);
     if (location != null) {
-      final file = File(location);
-      if (await file.exists()) await file.delete();
+      try {
+        final file = File(location);
+        if (await file.exists()) await file.delete();
+      } on FileSystemException catch (_) {
+        // A file in Music that this install no longer owns stays there.
+      }
     }
     await prefs.setString(storageKey, jsonEncode(paths));
     onSaved();

@@ -69,6 +69,8 @@ extension MusicListeningActions on MusicController {
       settings: () => personal.settings,
       resolve: (song) => resolvedPlayableUrl(song, downloading: true),
       headers: playbackHeadersFor,
+      publish: _canUseMusicFolder ? _saveInMusicFolder : null,
+      prepare: _canUseMusicFolder ? _askForMusicFolderOnce : null,
       onSaved: () {
         personal.changed();
         notifyListeners();
@@ -76,8 +78,17 @@ extension MusicListeningActions on MusicController {
       onProgress: (job) {
         final id = 5000 + (job.song.id.hashCode.abs() % 1000);
         if (job.status == MusicDownloadStatus.complete) {
+          final inMusic = (offlineSongs[job.song.id] ?? '')
+              .replaceAll(r'\', '/')
+              .contains('/Music/nexMusic/');
           unawaited(
-            phone?.showDone(id, title: 'Downloaded', text: job.song.title),
+            phone?.showDone(
+              id,
+              title: 'Downloaded',
+              text: inMusic
+                  ? '${job.song.title} · Music › nexMusic'
+                  : job.song.title,
+            ),
           );
         } else if (job.status == MusicDownloadStatus.downloading) {
           unawaited(
@@ -139,7 +150,7 @@ extension MusicListeningActions on MusicController {
             !isSongDownloaded(song)) {
           throw StateError('Track is not downloaded.');
         }
-        if (song.url.startsWith('device:') && !song.isPrivate) {
+        if (song.url.startsWith('device:')) {
           throw StateError('Track is on another device.');
         }
         final url = await resolvedPlayableUrl(song);
@@ -280,14 +291,6 @@ extension MusicListeningActions on MusicController {
       ...downloadedSongs,
       ...personal.localTracks.values,
       for (final playlist in personal.playlists) ...playlist.tracks,
-      for (final item in savedMedia.where((m) => m.kind == 'audio'))
-        Song(
-          id: '$privateSongPrefix${item.id}',
-          title: item.title,
-          kind: 'audio',
-          url: 'device:${item.id}',
-          ownerUid: personal.uid,
-        ),
     ];
     final candidates = switch (scope) {
       MusicRandomScope.home => [...allMusic, ...libraryTracks],
@@ -323,7 +326,7 @@ extension MusicListeningActions on MusicController {
       allowsSong(s) &&
       !s.isVideo &&
       !s.isLongform &&
-      (!s.url.startsWith('device:') || s.isPrivate) &&
+      !s.url.startsWith('device:') &&
       (!personal.settings.downloadedOnly || s.isLocal || isSongDownloaded(s));
 
   /// Starts a random track from one screen's [songs], with the rest shuffled.
@@ -544,7 +547,6 @@ extension MusicListeningActions on MusicController {
     recentSongIds.clear();
     _recentStreamSongs.clear();
     offlineSongs = {};
-    offlinePaths = {};
     songDownloads.clear();
     _initPersonal(account);
     liked.addAll(_prefs.getStringList(_accountKey('likedSongIds')) ?? []);
@@ -569,14 +571,7 @@ extension MusicListeningActions on MusicController {
         ),
       );
     } catch (_) {}
-    try {
-      offlinePaths.addAll(
-        Map<String, String>.from(
-          jsonDecode(_prefs.getString(_accountKey('offlineMedia')) ?? '{}')
-              as Map,
-        ),
-      );
-    } catch (_) {}
+    _scheduleMoveDownloads();
     _restoreQueue();
     notifyListeners();
   }

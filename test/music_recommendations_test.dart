@@ -190,57 +190,44 @@ void main() {
   });
 
   test(
-    'cross-provider radio chooses the actual recording, not the first hit',
+    'radio for a YouTube song starts from the actual JioSaavn recording, not the first hit',
     () async {
-      final seed = song('seed', title: 'Tum Hi Ho');
-      final youtubeMatch = seed.copyWith(
-        id: 'provider:ytmusic:correct',
-        sourceId: 'correct',
+      // Saved before YouTube Music was removed.
+      final seed = song('seed', title: 'Tum Hi Ho (Official Audio)').copyWith(
+        id: 'provider:ytmusic:seed',
         providerId: 'ytmusic',
-        title: 'Tum Hi Ho (Official Audio)',
         artist: 'Arijit Singh - Topic',
       );
+      final match = song('correct', title: 'Tum Hi Ho');
       final jio = RecommendationProvider(
         'jiosaavn',
         [],
-        radios: {
-          'seed': [song('jio-next')],
-        },
-      );
-      final yt = RecommendationProvider(
-        'ytmusic',
-        [],
         searchResults: [
-          youtubeMatch.copyWith(
-            id: 'wrong-title',
+          match.copyWith(
+            id: 'provider:jiosaavn:wrong-title',
             sourceId: 'wrong-title',
             title: 'Tum Hi Ho Remix',
           ),
-          youtubeMatch.copyWith(
-            id: 'cover',
+          match.copyWith(
+            id: 'provider:jiosaavn:cover',
             sourceId: 'cover',
             artist: 'Cover Singer',
           ),
-          youtubeMatch,
+          match,
         ],
         radios: {
-          'correct': [
-            youtubeMatch,
-            song(
-              'yt-next',
-            ).copyWith(providerId: 'ytmusic', id: 'provider:ytmusic:yt-next'),
-          ],
+          'correct': [match, song('jio-next')],
         },
       );
-      final ranked = await MusicDiscovery([jio, yt]).radio(seed);
-      expect(yt.seeds, ['correct']);
-      expect(ranked.map((s) => s.sourceId).toSet(), {'jio-next', 'yt-next'});
+      final ranked = await MusicDiscovery([jio]).radio(seed);
+      expect(jio.seeds, ['correct']);
+      expect(ranked.map((s) => s.sourceId), ['jio-next']);
       final unrelated = RecommendationProvider(
-        'ytmusic',
+        'jiosaavn',
         [],
         searchResults: [song('unrelated')],
       );
-      await MusicDiscovery([jio, unrelated]).radio(seed);
+      await MusicDiscovery([unrelated]).radio(seed);
       expect(unrelated.seeds, isEmpty);
     },
   );

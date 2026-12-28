@@ -32,24 +32,21 @@ class SlowProvider extends FakeMusicProvider {
 
 void main() {
   test(
-    'a fast provider publishes songs before the slow provider completes',
+    'recommendations publish nothing until a slow catalogue answers',
     () async {
-      final fast = FakeMusicProvider('jiosaavn', [track('jiosaavn', 'Fast')]);
-      final slow = SlowProvider('ytmusic', [track('ytmusic', 'Slow')])
+      final slow = SlowProvider('jiosaavn', [track('jiosaavn', 'Slow')])
         ..waiting = Completer();
-      final discovery = MusicDiscovery([fast, slow]);
-      final ready = Completer<List<Song>>();
+      final discovery = MusicDiscovery([slow]);
+      final published = <String>[];
       final result = discovery.recommendations(
         MusicTaste([]),
         accepts: (_) => true,
-        onUpdate: (songs) {
-          if (songs.isNotEmpty && !ready.isCompleted) ready.complete(songs);
-        },
+        onUpdate: (songs) => published.addAll(songs.map((s) => s.title)),
       );
-      expect((await ready.future).single.title, 'Fast');
-      expect(slow.waiting!.isCompleted, false);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(published, isEmpty);
       slow.waiting!.complete(slow.songs);
-      expect((await result).map((s) => s.title), ['Fast', 'Slow']);
+      expect((await result).map((s) => s.title), ['Slow']);
     },
   );
   test(
@@ -102,10 +99,7 @@ void main() {
         true,
         reason: 'Playback progress must not rebuild the entire Stream feed',
       );
-      final search = find.widgetWithText(
-        TextField,
-        'Search songs and artists',
-      );
+      final search = find.widgetWithText(TextField, 'Search songs and artists');
       await tester.enterText(search, 'My query');
       await tester.pump(const Duration(milliseconds: 600));
       await tester.pumpAndSettle();

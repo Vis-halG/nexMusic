@@ -18,7 +18,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # of the product and file versions while build-number is used as the build suffix.
 # The build number stays above 4001, the x86_64 split test build, so a new APK
 # installs over any earlier test APK instead of failing as a downgrade.
-version: 0.4.22+8045
+version: 0.4.23+8046
 
 environment:
   sdk: ^3.12.2
@@ -44,7 +44,6 @@ dependencies:
   firebase_core: ^4.14.0
   firebase_auth: ^6.6.1
   cloud_firestore: ^6.9.0
-  firebase_storage: ^13.5.0
   google_sign_in: ^7.2.0
   webview_flutter: ^4.14.1
   firebase_messaging: ^16.6.0
