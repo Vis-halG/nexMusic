@@ -297,7 +297,49 @@ class UploadItem {
 
   /// Reused after a timed-out catalogue write to avoid duplicate entries.
   String? catalogId;
+  String? contentHash;
   int durationMs = 0;
+
+  Map<String, dynamic> toQueueJson() => {
+    'path': path,
+    'name': name,
+    'sizeBytes': sizeBytes,
+    'title': title,
+    'artist': artist,
+    'artistRead': artistRead,
+    'categoryId': categoryId,
+    'extraCategoryIds': extraCategoryIds,
+    'status': status.name,
+    'error': error,
+    'uploadedUrl': uploadedUrl,
+    'uploadedPublicId': uploadedPublicId,
+    'catalogId': catalogId,
+    'durationMs': durationMs,
+    'contentHash': contentHash,
+  };
+
+  static UploadItem fromQueueJson(Map<String, dynamic> row) =>
+      UploadItem(
+          path: row['path'] as String,
+          name: row['name'] as String,
+          sizeBytes: row['sizeBytes'] as int,
+          title: row['title'] as String,
+        )
+        ..artist = row['artist'] as String? ?? ''
+        ..artistRead = row['artistRead'] == true
+        ..categoryId = row['categoryId'] as String
+        ..extraCategoryIds = List<String>.from(
+          row['extraCategoryIds'] as List? ?? [],
+        )
+        ..status = row['status'] == 'failed'
+            ? UploadStatus.failed
+            : UploadStatus.queued
+        ..error = row['error'] as String?
+        ..uploadedUrl = row['uploadedUrl'] as String?
+        ..uploadedPublicId = row['uploadedPublicId'] as String?
+        ..catalogId = row['catalogId'] as String?
+        ..contentHash = row['contentHash'] as String?
+        ..durationMs = row['durationMs'] as int? ?? 0;
 
   bool get finished =>
       status != UploadStatus.queued && status != UploadStatus.uploading;

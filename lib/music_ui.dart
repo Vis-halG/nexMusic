@@ -174,12 +174,12 @@ Future<void> _sheet(
   );
 }
 
-void _showUpdateSheet(
+Future<void> _showUpdateSheet(
   BuildContext context,
   AppUpdateInfo info, {
   VoidCallback? onDismiss,
-}) {
-  showModalBottomSheet<void>(
+}) async {
+  await showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     showDragHandle: true,
@@ -248,7 +248,7 @@ class _UpdateSheetState extends State<_UpdateSheet> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        '${widget.info.displayVersion}${widget.info.formattedSize.isNotEmpty ? ' · ${widget.info.formattedSize}' : ''}',
+                        'v${widget.info.versionName}${widget.info.formattedSize.isNotEmpty ? ' · ${widget.info.formattedSize}' : ''}',
                         style: TextStyle(
                           fontSize: 13,
                           color: mutedColor,
@@ -1478,6 +1478,7 @@ class _MusicShellState extends State<MusicShell> with WidgetsBindingObserver {
   StreamSubscription<List<SharedMediaFile>>? _shareSubscription;
   StreamSubscription<String>? _launchSubscription;
   Timer? _updateTimer;
+  bool _updatePopupOpen = false;
 
   @override
   void initState() {
@@ -1513,7 +1514,7 @@ class _MusicShellState extends State<MusicShell> with WidgetsBindingObserver {
   }
 
   void _checkAutoUpdate() {
-    if (!mounted || kIsWeb) return;
+    if (!mounted || kIsWeb || _updatePopupOpen) return;
     _updateTimer?.cancel();
     _updateTimer = Timer(const Duration(milliseconds: 1500), () async {
       if (!mounted) return;
@@ -1546,17 +1547,22 @@ class _MusicShellState extends State<MusicShell> with WidgetsBindingObserver {
             }
             return;
           }
-          if (!mounted) return;
-          _showUpdateSheet(
-            context,
-            update,
-            onDismiss: () {
-              controller.preferences.setString(
-                'dismissed_update_tag',
-                update.tagName,
-              );
-            },
-          );
+          if (!mounted || _updatePopupOpen) return;
+          _updatePopupOpen = true;
+          try {
+            await _showUpdateSheet(
+              context,
+              update,
+              onDismiss: () {
+                controller.preferences.setString(
+                  'dismissed_update_tag',
+                  update.tagName,
+                );
+              },
+            );
+          } finally {
+            _updatePopupOpen = false;
+          }
         }
       } catch (e) {
         debugPrint('Auto update check error: $e');
@@ -4110,8 +4116,7 @@ Future<void> _songActions(BuildContext context, Song song) {
             }
           },
         ),
-      if (!song.isProvider) ...[
-        // Anyone signed in can edit or delete any upload.
+      if (music.canManageSong(song)) ...[
         ListTile(
           leading: const Icon(Icons.edit_outlined),
           title: const Text('Edit or move'),
@@ -4148,22 +4153,24 @@ Future<void> _categoryActions(
     context,
     title: category.name,
     (sheetContext) => [
-      ListTile(
-        leading: const Icon(Icons.edit_outlined),
-        title: const Text('Rename'),
-        onTap: () {
-          Navigator.pop(sheetContext);
-          _renameCategory(context, category);
-        },
-      ),
-      ListTile(
-        leading: const Icon(Icons.delete_outline_rounded),
-        title: const Text('Delete'),
-        onTap: () {
-          Navigator.pop(sheetContext);
-          _deleteCategory(context, category);
-        },
-      ),
+      if (context.read<MusicController>().canManageCategory(category))
+        ListTile(
+          leading: const Icon(Icons.edit_outlined),
+          title: const Text('Rename'),
+          onTap: () {
+            Navigator.pop(sheetContext);
+            _renameCategory(context, category);
+          },
+        ),
+      if (context.read<MusicController>().canManageCategory(category))
+        ListTile(
+          leading: const Icon(Icons.delete_outline_rounded),
+          title: const Text('Delete'),
+          onTap: () {
+            Navigator.pop(sheetContext);
+            _deleteCategory(context, category);
+          },
+        ),
     ],
   );
 }
@@ -4314,21 +4321,23 @@ class _CategoryRow extends StatelessWidget {
         '$count song${count == 1 ? '' : 's'}',
         style: TextStyle(color: _muted(context), fontSize: 12),
       ),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          IconButton(
-            tooltip: 'Rename',
-            onPressed: () => _renameCategory(context, category),
-            icon: const Icon(Icons.edit_outlined),
-          ),
-          IconButton(
-            tooltip: 'Delete',
-            onPressed: () => _deleteCategory(context, category),
-            icon: const Icon(Icons.delete_outline_rounded),
-          ),
-        ],
-      ),
+      trailing: music.canManageCategory(category)
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  tooltip: 'Rename',
+                  onPressed: () => _renameCategory(context, category),
+                  icon: const Icon(Icons.edit_outlined),
+                ),
+                IconButton(
+                  tooltip: 'Delete',
+                  onPressed: () => _deleteCategory(context, category),
+                  icon: const Icon(Icons.delete_outline_rounded),
+                ),
+              ],
+            )
+          : null,
     );
   }
 }

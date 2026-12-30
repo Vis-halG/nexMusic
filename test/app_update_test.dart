@@ -185,4 +185,13 @@ void main() {
     );
     expect(AppUpdateService.isNewerVersion('0.3.0', '0.2.9+4013'), isTrue);
   });
+
+  test('update summary hides repository details', () {
+    expect(
+      AppUpdateService.featureSummary(
+        '## What is new\n- Multiple-song uploads\n* Fix by @dev in https://github.com/a/b/pull/1\n**Full Changelog** https://github.com/a/b',
+      ),
+      '• Multiple-song uploads',
+    );
+  });
 }

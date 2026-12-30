@@ -1,0 +1,4 @@
+- Select several songs and upload them together. Duplicate songs are skipped automatically.
+- New setting: songs you like from your phone can upload to the Library on their own.
+- Uploads and downloads now continue after the app restarts.
+- Faster, safer storage for your library and cleaner cloud removal.

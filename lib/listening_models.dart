@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
 import 'dart:math';
 import 'music_data.dart';
 import 'song_languages.dart';
@@ -11,6 +13,17 @@ String musicStorageId(String value) => SHA256Digest()
     .process(utf8.encode(value))
     .map((b) => b.toRadixString(16).padLeft(2, '0'))
     .join();
+
+Future<String> musicFileHash(File file) async {
+  final digest = SHA256Digest();
+  await for (final bytes in file.openRead()) {
+    final chunk = Uint8List.fromList(bytes);
+    digest.update(chunk, 0, chunk.length);
+  }
+  final hash = Uint8List(digest.digestSize);
+  digest.doFinal(hash, 0);
+  return hash.map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
+}
 
 String newMusicId() {
   final random = Random.secure();

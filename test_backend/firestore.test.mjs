@@ -91,15 +91,17 @@ test('public playlists never expose invite tokens; join proofs are private and r
   await assertFails(join('outsider','secret',true));
 });
 
-test('anyone signed in can rename or delete any category, but not anonymously',async () => {
+test('only the category owner can rename or delete the category',async () => {
   await env.withSecurityRulesDisabled(async context => {
     await setDoc(doc(context.firestore(),'categories/rock'),{name:'Rock',ownerUid:'owner',createdAt:Timestamp.now()});
   });
-  await assertSucceeds(updateDoc(doc(db('bob'),'categories/rock'),{name:'Classic rock'}));
+  await assertFails(updateDoc(doc(db('bob'),'categories/rock'),{name:'Classic rock'}));
+  await assertSucceeds(updateDoc(doc(db('owner'),'categories/rock'),{name:'Classic rock'}));
   await assertFails(updateDoc(doc(db('bob'),'categories/rock'),{ownerUid:'bob'}));
   await assertFails(updateDoc(doc(db('bob'),'categories/rock'),{name:''}));
   await assertFails(deleteDoc(doc(env.unauthenticatedContext().firestore(),'categories/rock')));
-  await assertSucceeds(deleteDoc(doc(db('bob'),'categories/rock')));
+  await assertFails(deleteDoc(doc(db('bob'),'categories/rock')));
+  await assertSucceeds(deleteDoc(doc(db('owner'),'categories/rock')));
 });
 
 test('a song can list several categories, its main one included',async () => {
@@ -110,15 +112,26 @@ test('a song can list several categories, its main one included',async () => {
   });
   const song=(extra={}) => ({title:'Song',kind:'audio',categoryId:'pop',url:'https://res.cloudinary.com/demo/a.mp3',publicId:'a',sizeBytes:1000,durationMs:0,ownerUid:'alice',ownerName:'Alice',createdAt:serverTimestamp(),updatedAt:serverTimestamp(),deleted:false,...extra});
   const alice=db('alice'), bob=db('bob');
-  // Older app versions write only the main category.
-  await assertSucceeds(setDoc(doc(alice,'songs/old'),song()));
-  await assertSucceeds(setDoc(doc(alice,'songs/both'),song({categoryIds:['pop','rain']})));
-  await assertFails(setDoc(doc(alice,'songs/bad'),song({categoryIds:['rain']})));
-  await assertFails(setDoc(doc(alice,'songs/empty'),song({categoryIds:[]})));
-  await assertFails(setDoc(doc(alice,'songs/many'),song({categoryIds:['pop',...Array.from({length:20},(_, i) => `c${i}`)]})));
-  await assertSucceeds(updateDoc(doc(bob,'songs/old'),{categoryId:'rain',categoryIds:['rain','pop'],updatedAt:serverTimestamp()}));
-  await assertFails(updateDoc(doc(bob,'songs/old'),{categoryIds:['pop'],updatedAt:serverTimestamp()}));
-  await assertSucceeds(updateDoc(doc(bob,'songs/both'),{title:'Renamed',updatedAt:serverTimestamp()}));
+  const claim = async (id, hash) => { await setDoc(doc(alice,`songFingerprints/${hash}`), {songId:id,ownerUid:'alice',updatedAt:serverTimestamp()}); return hash; };
+  await assertSucceeds(setDoc(doc(alice,'songs/old'),song({contentHash:await claim('old','a'.repeat(64))})));
+  await assertSucceeds(setDoc(doc(alice,'songs/both'),song({contentHash:await claim('both','b'.repeat(64)),categoryIds:['pop','rain']})));
+  await assertFails(setDoc(doc(alice,'songs/bad'),song({contentHash:await claim('bad','c'.repeat(64)),categoryIds:['rain']})));
+  await assertFails(setDoc(doc(alice,'songs/empty'),song({contentHash:await claim('empty','d'.repeat(64)),categoryIds:[]})));
+  await assertFails(setDoc(doc(alice,'songs/many'),song({contentHash:await claim('many','e'.repeat(64)),categoryIds:['pop',...Array.from({length:20},(_, i) => `c${i}`)]})));
+  await assertFails(updateDoc(doc(bob,'songs/old'),{categoryId:'rain',categoryIds:['rain','pop'],updatedAt:serverTimestamp()}));
+  await assertSucceeds(updateDoc(doc(alice,'songs/old'),{categoryId:'rain',categoryIds:['rain','pop'],updatedAt:serverTimestamp()}));
+  await assertFails(updateDoc(doc(alice,'songs/old'),{categoryIds:['pop'],updatedAt:serverTimestamp()}));
+  await assertFails(updateDoc(doc(bob,'songs/both'),{title:'Renamed',updatedAt:serverTimestamp()}));
+  await assertSucceeds(updateDoc(doc(alice,'songs/both'),{title:'Renamed',updatedAt:serverTimestamp()}));
+  await assertFails(setDoc(doc(bob,'songFingerprints/'+'a'.repeat(64)), {songId:'duplicate',ownerUid:'bob',updatedAt:serverTimestamp()}));
+  // Older app versions upload without a fingerprint.
+  await assertSucceeds(setDoc(doc(alice,'songs/legacy'),song()));
+  // A cancelled upload's claim can be reused by its owner, not by others.
+  await claim('cancelled','f'.repeat(64));
+  await assertFails(setDoc(doc(bob,'songFingerprints/'+'f'.repeat(64)), {songId:'theirs',ownerUid:'bob',updatedAt:serverTimestamp()}));
+  await assertSucceeds(setDoc(doc(alice,'songFingerprints/'+'f'.repeat(64)), {songId:'retry',ownerUid:'alice',updatedAt:serverTimestamp()}));
+  await assertSucceeds(setDoc(doc(alice,'songs/retry'),song({contentHash:'f'.repeat(64)})));
+  await assertFails(setDoc(doc(alice,'songs/cancelled'),song({contentHash:'f'.repeat(64)})));
 });
 
 test('public Library accepts audio only, and legacy videos can be deleted but never restored', async () => {
@@ -129,8 +142,10 @@ test('public Library accepts audio only, and legacy videos can be deleted but ne
     await setDoc(doc(admin,'songs/legacy-video'),{...song,kind:'video'});
   });
   const alice = db('alice');
-  await assertSucceeds(setDoc(doc(alice,'songs/audio'),song));
-  await assertFails(setDoc(doc(alice,'songs/video'),{...song,kind:'video'}));
+  await setDoc(doc(alice,'songFingerprints/'+'a'.repeat(64)), {songId:'audio',ownerUid:'alice',updatedAt:serverTimestamp()});
+  await setDoc(doc(alice,'songFingerprints/'+'b'.repeat(64)), {songId:'video',ownerUid:'alice',updatedAt:serverTimestamp()});
+  await assertSucceeds(setDoc(doc(alice,'songs/audio'),{...song,contentHash:'a'.repeat(64)}));
+  await assertFails(setDoc(doc(alice,'songs/video'),{...song,kind:'video',contentHash:'b'.repeat(64)}));
   await assertSucceeds(updateDoc(doc(alice,'songs/legacy-video'),{deleted:true,updatedAt:serverTimestamp()}));
   await assertFails(updateDoc(doc(alice,'songs/legacy-video'),{deleted:false,updatedAt:serverTimestamp()}));
 });

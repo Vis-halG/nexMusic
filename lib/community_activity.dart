@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'media_library.dart';
 import 'music_data.dart';
+import 'music_state_store.dart';
 
 typedef ActivitySender =
     Future<bool> Function(List<Map<String, dynamic>> events);
@@ -17,24 +18,26 @@ typedef ActivitySender =
 /// Personal likes remain separate so the heart still reflects this listener.
 class CommunityActivity extends ChangeNotifier {
   CommunityActivity({
-    required this.prefs,
+    required SharedPreferences prefs,
+    MusicStateStore? state,
     required this.uid,
     FirebaseFirestore? firestore,
     this.token,
     ActivitySender? send,
     this.endpoint =
         'https://nexmusic-push.vishalgupta25989.workers.dev/community/activity',
-  }) : _sendOverride = send {
+  }) : prefs = state ?? MusicStateStore(prefs),
+       _sendOverride = send {
     try {
       _pending.addAll(
-        (jsonDecode(prefs.getString(_queueKey) ?? '[]') as List).map(
+        (jsonDecode(this.prefs.getString(_queueKey) ?? '[]') as List).map(
           (e) => Map<String, dynamic>.from(e as Map),
         ),
       );
     } catch (_) {
       /* Ignore an incomplete old queue. */
     }
-    _seeded.addAll(prefs.getStringList(_seedKey) ?? []);
+    _seeded.addAll(this.prefs.getStringList(_seedKey) ?? []);
     if (firestore != null && uid != 'guest') {
       _subscription = firestore.collection('globalMusic').snapshots().listen((
         snapshot,
@@ -65,7 +68,7 @@ class CommunityActivity extends ChangeNotifier {
     }
     if (_pending.isNotEmpty) _schedule();
   }
-  final SharedPreferences prefs;
+  final MusicStateStore prefs;
   final String uid, endpoint;
   final Future<String?> Function()? token;
   final ActivitySender? _sendOverride;

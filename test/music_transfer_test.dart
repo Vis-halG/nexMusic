@@ -367,23 +367,25 @@ void main() {
     _Firestore firestore, {
     int count = 1,
   }) async {
-    final file = await File(
-      '${directory.path}/upload.mp3',
-    ).writeAsBytes([1, 2, 3]);
     final music = MusicController(prefs, auth: _Auth(), firestore: firestore);
     music.categories = const [
       MusicCategory(id: 'c', name: 'Category', ownerUid: 'guest'),
     ];
     addTearDown(music.dispose);
-    final items = List.generate(
-      count,
-      (i) => UploadItem(
-        path: file.path,
-        name: 'upload.mp3',
-        sizeBytes: 3,
-        title: 'Song $i',
-      ),
-    );
+    final items = <UploadItem>[];
+    for (var i = 0; i < count; i++) {
+      final file = await File(
+        '${directory.path}/upload-$i.mp3',
+      ).writeAsBytes([1, 2, i % 256]);
+      items.add(
+        UploadItem(
+          path: file.path,
+          name: 'upload.mp3',
+          sizeBytes: 3,
+          title: 'Song $i',
+        ),
+      );
+    }
     return (music, items);
   }
 
@@ -433,6 +435,23 @@ void main() {
         expect(music.uploadsFailed, 0);
         expect(firestore.records.length, 100);
         expect(music.songs.first.durationMs, 12000);
+      }, createHttpClient: (_) => _Client(postCallback: (uri) => _post(uri)));
+    },
+  );
+
+  test(
+    'identical audio is uploaded only once even with different titles',
+    () async {
+      await HttpOverrides.runZoned(() async {
+        final firestore = _Firestore();
+        final (music, items) = await uploader(firestore, count: 2);
+        items[1].path = items[0].path;
+        var requests = 0;
+        _post = (_) async => uploadReply(++requests);
+        await music.startUploads(items, categoryId: 'c');
+        expect(requests, 1);
+        expect(firestore.records.length, 1);
+        expect(items.where((i) => i.status == UploadStatus.skipped).length, 1);
       }, createHttpClient: (_) => _Client(postCallback: (uri) => _post(uri)));
     },
   );
@@ -614,38 +633,54 @@ class _User extends Fake implements User {
 
 class _Firestore extends Fake implements FirebaseFirestore {
   final records = <String, Map<String, dynamic>>{};
+  final fingerprints = <String, Map<String, dynamic>>{};
+  Future<void> _transactions = Future.value();
   bool failNextWrite = false;
   bool loseCommitReply = false;
   int writes = 0;
   int nextId = 0;
   @override
   CollectionReference<Map<String, dynamic>> collection(String name) =>
-      _Collection(this);
+      _Collection(this, name);
   @override
   Future<T> runTransaction<T>(
     Future<T> Function(Transaction) handler, {
     Duration timeout = const Duration(seconds: 30),
     int maxAttempts = 5,
   }) async {
-    if (failNextWrite) {
-      failNextWrite = false;
-      throw FirebaseException(plugin: 'cloud_firestore', code: 'unavailable');
+    final previous = _transactions;
+    final completed = Completer<void>();
+    _transactions = completed.future;
+    await previous;
+    try {
+      final transaction = _Transaction(this);
+      final result = await handler(transaction);
+      if (failNextWrite && transaction.pending.isNotEmpty) {
+        failNextWrite = false;
+        throw FirebaseException(plugin: 'cloud_firestore', code: 'unavailable');
+      }
+      for (final entry in transaction.pendingFingerprints.entries) {
+        fingerprints[entry.key] = {
+          ...entry.value,
+          'updatedAt': Timestamp.now(),
+        };
+      }
+      for (final entry in transaction.pending.entries) {
+        writes++;
+        records[entry.key] = {
+          ...entry.value,
+          'createdAt': Timestamp.fromMillisecondsSinceEpoch(1000),
+          'updatedAt': Timestamp.fromMillisecondsSinceEpoch(1000),
+        };
+      }
+      if (loseCommitReply && transaction.pending.isNotEmpty) {
+        loseCommitReply = false;
+        throw FirebaseException(plugin: 'cloud_firestore', code: 'unavailable');
+      }
+      return result;
+    } finally {
+      completed.complete();
     }
-    final transaction = _Transaction(this);
-    final result = await handler(transaction);
-    for (final entry in transaction.pending.entries) {
-      writes++;
-      records[entry.key] = {
-        ...entry.value,
-        'createdAt': Timestamp.fromMillisecondsSinceEpoch(1000),
-        'updatedAt': Timestamp.fromMillisecondsSinceEpoch(1000),
-      };
-    }
-    if (loseCommitReply) {
-      loseCommitReply = false;
-      throw FirebaseException(plugin: 'cloud_firestore', code: 'unavailable');
-    }
-    return result;
   }
 }
 
@@ -653,17 +688,26 @@ class _Transaction extends Fake implements Transaction {
   _Transaction(this.store);
   final _Firestore store;
   final pending = <String, Map<String, dynamic>>{};
+  final pendingFingerprints = <String, Map<String, dynamic>>{};
   @override
   Future<DocumentSnapshot<T>> get<T extends Object?>(
     DocumentReference<T> reference,
-  ) async => _Snapshot<T>(store.records[reference.id] as T?);
+  ) async => _Snapshot<T>(
+    ((reference as _Document).collectionName == 'songFingerprints'
+            ? store.fingerprints
+            : store.records)[reference.id]
+        as T?,
+  );
   @override
   Transaction set<T>(
     DocumentReference<T> reference,
     T data, [
     SetOptions? options,
   ]) {
-    pending[reference.id] = Map<String, dynamic>.from(data as Map);
+    final target = (reference as _Document).collectionName == 'songFingerprints'
+        ? pendingFingerprints
+        : pending;
+    target[reference.id] = Map<String, dynamic>.from(data as Map);
     return this;
   }
 }
@@ -679,20 +723,22 @@ class _Snapshot<T> extends Fake implements DocumentSnapshot<T> {
 // ignore: subtype_of_sealed_class
 class _Collection extends Fake
     implements CollectionReference<Map<String, dynamic>> {
-  _Collection(this.store);
+  _Collection(this.store, this.name);
   final _Firestore store;
+  final String name;
   @override
   DocumentReference<Map<String, dynamic>> doc([String? path]) =>
-      _Document(store, path ?? 'id${store.nextId++}');
+      _Document(store, path ?? 'id${store.nextId++}', name);
 }
 
 // ignore: subtype_of_sealed_class
 class _Document extends Fake
     implements DocumentReference<Map<String, dynamic>> {
-  _Document(this.store, this.id);
+  _Document(this.store, this.id, this.collectionName);
   final _Firestore store;
   @override
   final String id;
+  final String collectionName;
   @override
   Future<void> set(Map<String, dynamic> data, [SetOptions? options]) async {
     if (store.failNextWrite) {

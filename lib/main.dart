@@ -18,6 +18,7 @@ import 'music_controller.dart';
 import 'music_ui.dart';
 import 'phone_services.dart';
 import 'personal_music.dart';
+import 'music_state_store.dart';
 import 'keyboard_focus.dart';
 
 Future<void> main() async {
@@ -44,9 +45,18 @@ Future<void> main() async {
   final audioReady = _startAudioService(player);
   await firebaseReady;
   final preferences = await preferencesReady;
+  MusicStateStore state;
+  try {
+    state = await MusicStateStore.open(preferences);
+  } catch (error) {
+    // A full disk or damaged database must not stop the app from opening;
+    // records then stay in SharedPreferences, as before.
+    debugPrint('Music state database unavailable: $error');
+    state = MusicStateStore(preferences);
+  }
   final existingUser = FirebaseAuth.instance.currentUser;
   if (existingUser != null) {
-    await migrateMusicAccount(preferences, existingUser.uid);
+    await migrateMusicAccount(preferences, existingUser.uid, state: state);
   }
   await signInReady;
   final audioHandler = await audioReady;
@@ -54,6 +64,7 @@ Future<void> main() async {
     ChangeNotifierProvider(
       create: (_) => MusicController(
         preferences,
+        state: state,
         auth: FirebaseAuth.instance,
         firestore: FirebaseFirestore.instance,
         player: player,

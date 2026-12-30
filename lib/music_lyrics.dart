@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'music_state_store.dart';
 import 'music_data.dart';
 
 class LyricLine {
@@ -76,9 +77,13 @@ List<LyricLine> parseLrc(String input) {
 }
 
 class MusicLyricsService {
-  MusicLyricsService(this.prefs, {Future<dynamic> Function(Uri)? fetch})
-    : _fetch = fetch ?? fetchMusicJson;
-  final SharedPreferences prefs;
+  MusicLyricsService(
+    SharedPreferences prefs, {
+    Future<dynamic> Function(Uri)? fetch,
+    MusicStateStore? state,
+  }) : prefs = state ?? MusicStateStore(prefs),
+       _fetch = fetch ?? fetchMusicJson;
+  final MusicStateStore prefs;
   final Future<dynamic> Function(Uri) _fetch;
   final _pending = <String, Future<SongLyrics>>{};
   Future<SongLyrics> get(

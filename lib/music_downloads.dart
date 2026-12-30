@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'music_state_store.dart';
 import 'listening_models.dart';
 import 'music_data.dart';
 import 'music_transfer.dart';
@@ -69,7 +70,8 @@ String musicMimeType(String fileName) =>
 
 class MusicDownloads extends ChangeNotifier {
   MusicDownloads({
-    required this.prefs,
+    required SharedPreferences prefs,
+    MusicStateStore? state,
     required this.storageKey,
     required this.paths,
     required this.tracks,
@@ -85,7 +87,8 @@ class MusicDownloads extends ChangeNotifier {
     Future<Directory> Function()? documentsDirectory,
     Stream<List<ConnectivityResult>>? networkChanges,
     Duration retryDelay = const Duration(seconds: 15),
-  }) : _wifiCheck = wifiCheck ?? _onWifi,
+  }) : prefs = state ?? MusicStateStore(prefs),
+       _wifiCheck = wifiCheck ?? _onWifi,
        _clientFactory = clientFactory ?? HttpClient.new,
        _documentsDirectory =
            documentsDirectory ?? getApplicationDocumentsDirectory {
@@ -96,7 +99,9 @@ class MusicDownloads extends ChangeNotifier {
       },
     );
     try {
-      final saved = jsonDecode(prefs.getString('$storageKey:queue') ?? '{}');
+      final saved = jsonDecode(
+        this.prefs.getString('$storageKey:queue') ?? '{}',
+      );
       if (saved is Map) {
         paused = saved['paused'] == true;
         for (final raw in (saved['jobs'] as List? ?? []).whereType<Map>()) {
@@ -121,10 +126,58 @@ class MusicDownloads extends ChangeNotifier {
           }, onError: (Object _) {});
     }
   }
-  final SharedPreferences prefs;
+  final MusicStateStore prefs;
   final String storageKey;
+  String get _recordsKey => '$storageKey:records';
   final Map<String, String> paths;
   final Map<String, Song> tracks;
+
+  void restoreIndex() {
+    try {
+      final raw = prefs.getString(_recordsKey);
+      if (raw != null) {
+        final rows = jsonDecode(raw) as Map;
+        final restoredPaths = <String, String>{};
+        final restoredTracks = <String, Song>{};
+        for (final entry in rows.entries) {
+          final row = entry.value as Map;
+          final location = row['path'] as String;
+          if (!File(location).existsSync()) continue;
+          restoredPaths[entry.key as String] = location;
+          final song =
+              readSongs([row['song']]).firstOrNull ?? tracks[entry.key];
+          if (song != null) restoredTracks[song.id] = song;
+        }
+        paths
+          ..clear()
+          ..addAll(restoredPaths);
+        tracks
+          ..clear()
+          ..addAll(restoredTracks);
+      } else {
+        paths.removeWhere((_, location) => !File(location).existsSync());
+      }
+      jobs.removeWhere((id, _) => paths.containsKey(id));
+    } catch (error) {
+      debugPrint('Restoring downloads: $error');
+    }
+  }
+
+  Future<void> saveIndex() async {
+    await prefs.setString(
+      _recordsKey,
+      jsonEncode({
+        for (final entry in paths.entries)
+          entry.key: {
+            'path': entry.value,
+            if (tracks[entry.key] != null)
+              'song': trackJson(tracks[entry.key]!),
+          },
+      }),
+    );
+    await prefs.setString(storageKey, jsonEncode(paths));
+  }
+
   final ListeningSettings Function() settings;
   final Future<String> Function(Song song) resolve;
   final Map<String, String> Function(Song song) headers;
@@ -366,12 +419,26 @@ class MusicDownloads extends ChangeNotifier {
       await partial.rename(file.path);
       partial = null;
       var saved = file.path;
+      paths[job.song.id] = saved;
+      tracks[job.song.id] = job.song;
+      await saveIndex();
       final publish = this.publish;
-      if (publish != null && !job.song.isVideo) {
+      if (publish != null &&
+          !job.song.isVideo &&
+          !_disposed &&
+          job.status == MusicDownloadStatus.downloading) {
         try {
           final public = await publish(file, job.song);
           if (public != null && public.isNotEmpty && public != file.path) {
+            if (job.status == MusicDownloadStatus.cancelled) {
+              try {
+                await File(public).delete();
+              } on FileSystemException catch (_) {}
+              return;
+            }
             saved = public;
+            paths[job.song.id] = saved;
+            await saveIndex();
             try {
               await file.delete();
             } on FileSystemException catch (_) {}
@@ -380,15 +447,18 @@ class MusicDownloads extends ChangeNotifier {
           // The copy in the app's storage still plays.
         }
       }
+      if (job.status == MusicDownloadStatus.cancelled) return;
       paths[job.song.id] = saved;
       tracks[job.song.id] = job.song;
-      await prefs.setString(storageKey, jsonEncode(paths));
+      await saveIndex();
       bytesOnDisk += job.bytes;
       job.status = MusicDownloadStatus.complete;
       job.progress = 1;
       _recovery.clear(reset: true);
-      onSaved();
-      onProgress?.call(job);
+      if (!_disposed) {
+        onSaved();
+        onProgress?.call(job);
+      }
     } catch (e) {
       if (!_disposed && job.status == MusicDownloadStatus.downloading) {
         if (e is TransferHttpException &&
@@ -495,12 +565,15 @@ class MusicDownloads extends ChangeNotifier {
     if (location != null) {
       try {
         final file = File(location);
-        if (await file.exists()) await file.delete();
+        if (!prefs.otherDownloadReferences(storageKey, location) &&
+            await file.exists()) {
+          await file.delete();
+        }
       } on FileSystemException catch (_) {
         // A file in Music that this install no longer owns stays there.
       }
     }
-    await prefs.setString(storageKey, jsonEncode(paths));
+    await saveIndex();
     onSaved();
     await measureStorage();
     _emit();

@@ -240,7 +240,7 @@ void main() {
     controller.dispose();
   });
 
-  testWidgets('anyone can edit or delete an upload from its menu', (
+  testWidgets('other listeners cannot edit or delete an upload from its menu', (
     tester,
   ) async {
     _usePhone(tester, const Size(1080, 2340));
@@ -256,8 +256,8 @@ void main() {
     // "Kesariya" was uploaded by someone else.
     await tester.tap(find.byTooltip('More').at(1));
     await tester.pumpAndSettle();
-    expect(find.text('Edit or move'), findsOneWidget);
-    expect(find.text('Delete'), findsOneWidget);
+    expect(find.text('Edit or move'), findsNothing);
+    expect(find.text('Delete'), findsNothing);
     expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(const SizedBox.shrink());
@@ -409,11 +409,11 @@ void main() {
 
     expect(find.text('Categories'), findsOneWidget);
     expect(find.text('Bollywood'), findsOneWidget);
-    // Every category can be renamed or deleted, whoever created it.
+    // A listener without ownership can still browse every category.
     expect(find.text('2 songs'), findsOneWidget);
     expect(find.text('1 song'), findsOneWidget);
-    expect(find.byTooltip('Rename'), findsNWidgets(_categories.length));
-    expect(find.byTooltip('Delete'), findsNWidgets(_categories.length));
+    expect(find.byTooltip('Rename'), findsNothing);
+    expect(find.byTooltip('Delete'), findsNothing);
     expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(const SizedBox.shrink());

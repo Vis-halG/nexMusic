@@ -33,6 +33,11 @@ service cloud.firestore {
     function isOwner(userId) {
       return signedIn() && request.auth.uid == userId;
     }
+    function canManage(ownerUid) {
+      return signedIn() && (request.auth.uid == ownerUid ||
+        (request.auth.token.email_verified == true &&
+         request.auth.token.email == 'vishalgupta25980@gmail.com'));
+    }
 
     // Shared activity contains public song metadata and aggregate counts only.
     // The authenticated Worker writes counters atomically; identities and
@@ -66,8 +71,7 @@ service cloud.firestore {
           && data.categoryId in data.categoryIds);
     }
 
-    // Shared categories: any signed-in user can create, rename or delete one.
-    // ownerUid only records who created it.
+    // Shared categories are managed by their creator or the app owner.
     match /categories/{categoryId} {
       allow read: if signedIn();
       allow create: if signedIn()
@@ -75,14 +79,14 @@ service cloud.firestore {
         && request.resource.data.ownerUid == request.auth.uid
         && validCategoryName(request.resource.data.name)
         && request.resource.data.createdAt == request.time;
-      allow update: if signedIn()
+      allow update: if canManage(resource.data.ownerUid)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name'])
         && validCategoryName(request.resource.data.name);
-      allow delete: if signedIn();
+      allow delete: if canManage(resource.data.ownerUid);
     }
 
     // Listing of public uploads stored on Cloudinary. Every signed-in listener
-    // can read it and rename, move or remove any entry. Entries are
+    // can read it. Its uploader or the app owner can manage entries. Entries are
     // soft-deleted so other phones can sync the removal without re-reading the
     // whole catalogue.
     match /songs/{songId} {
@@ -90,7 +94,7 @@ service cloud.firestore {
       allow create: if signedIn()
         && request.resource.data.keys().hasOnly([
           'title', 'kind', 'categoryId', 'categoryIds', 'url', 'publicId',
-          'sizeBytes', 'durationMs', 'ownerUid', 'ownerName', 'createdAt',
+          'sizeBytes', 'durationMs', 'ownerUid', 'ownerName', 'createdAt', 'contentHash',
           'updatedAt', 'deleted'
         ])
         && request.resource.data.ownerUid == request.auth.uid
@@ -107,20 +111,47 @@ service cloud.firestore {
         && request.resource.data.sizeBytes > 0
         && request.resource.data.sizeBytes < 100 * 1024 * 1024
         && request.resource.data.durationMs is int
+        // App versions before 0.4.24 send no fingerprint. Newer ones must hold
+        // the fingerprint claim, which blocks duplicate uploads.
+        && (!('contentHash' in request.resource.data) || (
+          request.resource.data.contentHash is string
+          && request.resource.data.contentHash.matches('^[a-f0-9]{64}$')
+          && get(/databases/$(database)/documents/songFingerprints/$(request.resource.data.contentHash)).data.songId == songId
+          && get(/databases/$(database)/documents/songFingerprints/$(request.resource.data.contentHash)).data.ownerUid == request.auth.uid))
         && request.resource.data.ownerName is string
         && request.resource.data.ownerName.size() <= 80
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time
         && request.resource.data.deleted == false;
-      allow update: if signedIn()
+      allow update: if canManage(resource.data.ownerUid)
         && (request.resource.data.kind == 'audio' || request.resource.data.deleted == true)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'categoryId', 'categoryIds', 'deleted', 'updatedAt'])
         && validTitle(request.resource.data.title)
         && categoryExists(request.resource.data.categoryId)
         && validCategoryList(request.resource.data)
         && request.resource.data.deleted is bool
+        && (resource.data.deleted != true || request.resource.data.deleted == true)
         && request.resource.data.updatedAt == request.time;
       allow delete: if false;
+    }
+
+    match /songFingerprints/{hash} {
+      function validClaim() {
+        return signedIn() && hash.matches('^[a-f0-9]{64}$') &&
+          request.resource.data.keys().hasOnly(['songId', 'ownerUid', 'updatedAt']) &&
+          request.resource.data.songId is string && request.resource.data.songId.size() > 0 &&
+          request.resource.data.ownerUid == request.auth.uid && request.resource.data.updatedAt == request.time;
+      }
+      function oldSong() { return /databases/$(database)/documents/songs/$(resource.data.songId); }
+      allow get: if signedIn();
+      allow create: if validClaim();
+      allow update: if validClaim() && (
+        (resource.data.ownerUid == request.auth.uid && resource.data.songId == request.resource.data.songId) ||
+        // An own claim whose song was never saved: a cancelled or failed upload.
+        (resource.data.ownerUid == request.auth.uid && !exists(oldSong())) ||
+        (exists(oldSong()) && get(oldSong()).data.deleted == true) ||
+        (!exists(oldSong()) && request.time > resource.data.updatedAt + duration.value(1, 'd')));
+      allow delete: if canManage(resource.data.ownerUid) && !exists(oldSong());
     }
 
     // Phones that get activity notifications. The push Worker reads these

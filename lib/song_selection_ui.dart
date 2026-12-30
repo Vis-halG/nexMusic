@@ -243,6 +243,91 @@ class _SongSelectionBarState extends State<_SongSelectionBar> {
     }
   }
 
+  Future<void> uploadSelected(MusicController music, List<Song> tracks) async {
+    final account = music.personal;
+    if (music.uid == null || music.uploading) {
+      music.announce('Sign in and finish the current upload batch first.');
+      return;
+    }
+    final category = await showModalBottomSheet<MusicCategory>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheet) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            const ListTile(title: Text('Choose upload category')),
+            for (final category in music.categories)
+              ListTile(
+                title: Text(category.name),
+                onTap: () => Navigator.pop(sheet, category),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (category == null || !mounted || account != music.personal) return;
+    final songs = tracks.where(_canUploadSelected).toList();
+    final preparation = music.createAudioFilePreparation(
+      maxBytes: account.settings.storageBudgetMb * 1024 * 1024,
+      onProgress: (song, index, total, fraction) {
+        if (mounted) {
+          setState(() {
+            _shareProgress =
+                'Preparing upload ${index + 1}/$total: ${song.title}';
+            _shareFraction = fraction == null
+                ? null
+                : (index + fraction) / total;
+          });
+        }
+      },
+    );
+    _sharePreparation = preparation;
+    PreparedSongFiles? prepared;
+    try {
+      prepared = await preparation.prepare(songs);
+      if (!mounted || account != music.personal) return;
+      final items = <UploadItem>[];
+      for (var i = 0; i < songs.length; i++) {
+        final file = prepared.files[i];
+        final size = await file.length();
+        if (size <= 0 || size >= maxUploadBytes) continue;
+        items.add(
+          UploadItem(
+              path: file.path,
+              name: file.name,
+              sizeBytes: size,
+              title: songs[i].title,
+            )
+            ..artist = songs[i].artist
+            ..artistRead = true,
+        );
+      }
+      if (items.isEmpty) {
+        throw StateError('No selected audio files can be uploaded.');
+      }
+      await music.startUploads(items, categoryId: category.id);
+      if (mounted) {
+        music.announce('${items.length} selected songs processed for upload.');
+      }
+    } finally {
+      await prepared?.dispose();
+      _sharePreparation = null;
+      if (mounted) {
+        setState(() {
+          _shareProgress = null;
+          _shareFraction = null;
+        });
+      }
+    }
+  }
+
+  bool _canUploadSelected(Song song) =>
+      !song.isVideo &&
+      !song.isPrivate &&
+      (song.isProvider || song.isLocal) &&
+      !song.url.startsWith('device:');
+
   Future<void> run(
     Future<void> Function(MusicController, List<Song>) action,
   ) async {
@@ -291,6 +376,8 @@ class _SongSelectionBarState extends State<_SongSelectionBar> {
         ('download', 'Download selected', Icons.download),
       if (!kIsWeb && tracks.any(music.isSongDownloaded))
         ('removeDownloads', 'Remove downloads', Icons.download_done),
+      if (!kIsWeb && music.signedIn && tracks.any(_canUploadSelected))
+        ('upload', 'Upload selected songs', Icons.cloud_upload_outlined),
       if (tracks.any((s) => !s.isVideo))
         ('share', 'Share selected songs', Icons.share_outlined)
       else
@@ -353,6 +440,8 @@ class _SongSelectionBarState extends State<_SongSelectionBar> {
           music.announce('Selected downloads removed');
         case 'share':
           await shareAudio(music, tracks);
+        case 'upload':
+          await uploadSelected(music, tracks);
         case 'shareVideos':
           await _shareMusic(
             context,

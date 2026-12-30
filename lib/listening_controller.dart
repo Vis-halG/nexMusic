@@ -7,10 +7,12 @@ extension MusicListeningActions on MusicController {
     _accountUid = account;
     library = MediaLibrary(
       _prefs,
+      state: _state,
       namespace: _auth == null ? '' : 'user:$account',
     )..addListener(notifyListeners);
     personal = PersonalMusic(
       _prefs,
+      state: _state,
       uid: account,
       firestore: _firestore,
       legacy: _auth == null,
@@ -18,6 +20,7 @@ extension MusicListeningActions on MusicController {
     _languageSelection = personal.settings.selectedLanguages;
     community = CommunityActivity(
       prefs: _prefs,
+      state: _state,
       uid: account,
       firestore: _firestore,
       token: () async {
@@ -46,7 +49,7 @@ extension MusicListeningActions on MusicController {
         at: (personal.activity[song.id]?['likedAt'] as num?)?.toInt(),
       );
       unawaited(
-        _prefs.setStringList(_accountKey('likedSongIds'), liked.toList()),
+        _state.setStringList(_accountKey('likedSongIds'), liked.toList()),
       );
     };
     personal.onCloudActivity = () {
@@ -63,17 +66,22 @@ extension MusicListeningActions on MusicController {
     };
     downloads = MusicDownloads(
       prefs: _prefs,
+      state: _state,
       storageKey: _accountKey('offlineSongs'),
       paths: offlineSongs,
       tracks: personal.offlineTracks,
       settings: () => personal.settings,
       resolve: (song) => resolvedPlayableUrl(song, downloading: true),
       headers: playbackHeadersFor,
-      publish: _canUseMusicFolder ? _saveInMusicFolder : null,
+      publish: _canUseMusicFolder
+          ? (file, song) => _saveInMusicFolder(file, song, account: account)
+          : null,
       prepare: _canUseMusicFolder ? _askForMusicFolderOnce : null,
       onSaved: () {
-        personal.changed();
-        notifyListeners();
+        if (_accountUid == account) {
+          personal.changed();
+          notifyListeners();
+        }
       },
       onProgress: (job) {
         final id = 5000 + (job.song.id.hashCode.abs() % 1000);
@@ -466,7 +474,7 @@ extension MusicListeningActions on MusicController {
 
   void _saveQueue() {
     unawaited(
-      _prefs.setString(
+      _state.setString(
         _accountKey('playback_queue_v1'),
         jsonEncode({
           ...playback.queue.toJson(),
@@ -481,7 +489,7 @@ extension MusicListeningActions on MusicController {
   void _restoreQueue() {
     try {
       final saved = jsonDecode(
-        _prefs.getString(_accountKey('playback_queue_v1')) ?? '{}',
+        _state.getString(_accountKey('playback_queue_v1')) ?? '{}',
       );
       playback.queue.restore(saved);
       playback.queue.retainWhere(allowsSong);
@@ -509,6 +517,7 @@ extension MusicListeningActions on MusicController {
 
   Future<void> _performAccountSwitch(String account) async {
     if (_accountUid == account) return;
+    await _suspendAccountUploads();
     for (final job in List.of(streamUploadJobs)) {
       job.cancel();
     }
@@ -541,7 +550,7 @@ extension MusicListeningActions on MusicController {
     library
       ..removeListener(notifyListeners)
       ..dispose();
-    await migrateMusicAccount(_prefs, account);
+    await migrateMusicAccount(_prefs, account, state: _state);
     if (generation != _accountGeneration) return;
     liked.clear();
     recentSongIds.clear();
@@ -549,12 +558,12 @@ extension MusicListeningActions on MusicController {
     offlineSongs = {};
     songDownloads.clear();
     _initPersonal(account);
-    liked.addAll(_prefs.getStringList(_accountKey('likedSongIds')) ?? []);
+    liked.addAll(_state.getStringList(_accountKey('likedSongIds')) ?? []);
     recentSongIds.addAll(
-      _prefs.getStringList(_accountKey('recentSongIds')) ?? [],
+      _state.getStringList(_accountKey('recentSongIds')) ?? [],
     );
     for (final row
-        in _prefs.getStringList(_accountKey('recent_stream_history')) ??
+        in _state.getStringList(_accountKey('recent_stream_history')) ??
             <String>[]) {
       try {
         final track = Song.fromJson(
@@ -566,13 +575,15 @@ extension MusicListeningActions on MusicController {
     try {
       offlineSongs.addAll(
         Map<String, String>.from(
-          jsonDecode(_prefs.getString(_accountKey('offlineSongs')) ?? '{}')
+          jsonDecode(_state.getString(_accountKey('offlineSongs')) ?? '{}')
               as Map,
         ),
       );
     } catch (_) {}
+    if (!kIsWeb) downloads.restoreIndex();
     _scheduleMoveDownloads();
     _restoreQueue();
+    if (account != 'guest') _restoreAccountUploads();
     notifyListeners();
   }
 
@@ -589,6 +600,46 @@ extension MusicListeningActions on MusicController {
       announce('${tracks.length} device tracks found');
     } catch (e) {
       announce('Could not scan music: $e');
+    }
+  }
+
+  Future<void> removeImportedAudio(Song song) async {
+    final account = personal;
+    if (kIsWeb ||
+        !song.isLocal ||
+        song.localFolder != 'Imported files' ||
+        !song.url.startsWith('file:')) {
+      return;
+    }
+    final root = path.join(
+      (await getApplicationDocumentsDirectory()).path,
+      'local_music',
+      account.uid,
+    );
+    final file = File.fromUri(Uri.parse(song.url));
+    if (!path.isWithin(root, file.path) || account != personal) return;
+    try {
+      if (playback.queue.currentId == song.id) await playback.stop();
+      if (await file.exists()) await file.delete();
+      if (account != personal) return;
+      account.localTracks.remove(song.id);
+      account.longformTracks.remove(song.id);
+      account.resumePositions.remove(song.id);
+      playback.queue.remove(song.id);
+      await playback.queueChanged();
+      for (final playlist in account.playlists.where(
+        (p) => p.canEdit(account.uid) && p.tracks.any((s) => s.id == song.id),
+      )) {
+        account.updatePlaylist(
+          playlist,
+          (p) => p.tracks.removeWhere((s) => s.id == song.id),
+        );
+      }
+      account.changed();
+      await account.saved;
+      announce('Imported copy removed.');
+    } on FileSystemException catch (error) {
+      announce('Could not remove the file: ${error.message}');
     }
   }
 
@@ -687,13 +738,14 @@ extension MusicListeningActions on MusicController {
       }
     }
     unawaited(
-      _prefs.setStringList(_accountKey('likedSongIds'), liked.toList()),
+      _state.setStringList(_accountKey('likedSongIds'), liked.toList()),
     );
     library.setSongsLiked(tracks, value);
     personal.recordLikes(tracks, value);
     for (final song in tracks) {
       community.like(song, value);
     }
+    unawaited(_updateLikedUploads(tracks, value));
     notifyListeners();
   }
 
@@ -716,6 +768,16 @@ extension MusicListeningActions on MusicController {
       playback.setSleep(duration, afterTrack: afterTrack);
   Future<void> setListeningSetting(String key, Object value) async {
     personal.setSetting(key, value);
+    if (key == 'autoUploadLikedLocal') {
+      if (value == true) {
+        await _updateLikedUploads(
+          personal.localTracks.values.where(isLiked),
+          true,
+        );
+      } else {
+        await _state.setStringList(_accountKey('liked_uploads_v1'), []);
+      }
+    }
     if (key == 'songLanguages') await _languageUpdate;
     if ({
       'crossfade',

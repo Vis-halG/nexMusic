@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'music_state_store.dart';
 
 import 'music_data.dart';
 
@@ -43,7 +44,11 @@ class LibraryMedia {
 /// Local activity stores metadata as well as IDs, so online likes survive a
 /// restart even when their tracks are absent from the current discovery feed.
 class MediaLibrary extends ChangeNotifier {
-  MediaLibrary(this._prefs, {this.namespace = ''}) {
+  MediaLibrary(
+    SharedPreferences prefs, {
+    this.namespace = '',
+    MusicStateStore? state,
+  }) : _prefs = state ?? MusicStateStore(prefs) {
     _legacyLikes.addAll(_prefs.getStringList(key('likedSongIds')) ?? []);
     _legacyRecent.addAll(_prefs.getStringList(key('recentSongIds')) ?? []);
     for (final raw
@@ -93,7 +98,7 @@ class MediaLibrary extends ChangeNotifier {
   final String namespace;
   String key(String name) => namespace.isEmpty ? name : '$namespace:$name';
   List<LibraryMedia> get entries => List.unmodifiable(_items.values);
-  final SharedPreferences _prefs;
+  final MusicStateStore _prefs;
   final _items = <String, LibraryMedia>{};
   final _legacyLikes = <String>{}, _legacyRecent = <String>{};
   Future<void> _saved = Future.value();

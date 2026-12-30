@@ -6,19 +6,22 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'listening_models.dart';
 import 'music_data.dart';
 import 'music_recommendations.dart';
+import 'music_state_store.dart';
 
 /// Persistent state is bound to one account for its entire lifetime.
 class PersonalMusic extends ChangeNotifier {
   PersonalMusic(
     this.prefs, {
+    MusicStateStore? state,
     required this.uid,
     this.firestore,
     this.legacy = false,
-  }) {
+  }) : state = state ?? MusicStateStore(prefs) {
     _restore();
     if (firestore != null && uid != 'guest') _startSync();
   }
   final SharedPreferences prefs;
+  final MusicStateStore state;
   final String uid;
   final FirebaseFirestore? firestore;
   final bool legacy;
@@ -43,6 +46,7 @@ class PersonalMusic extends ChangeNotifier {
       _writing = false;
   String? syncError;
   Timer? _syncTimer;
+  int _syncFailures = 0;
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   Future<void> _saving = Future.value();
   Future<void> get saved => _saving;
@@ -63,7 +67,7 @@ class PersonalMusic extends ChangeNotifier {
   void _restore() {
     try {
       final json = jsonDecode(
-        prefs.getString(key('personal_music_v1')) ?? '{}',
+        state.getString(key('personal_music_v1')) ?? '{}',
       );
       if (json is! Map) return;
       for (final row in (json['playlists'] as List? ?? []).whereType<Map>()) {
@@ -149,7 +153,7 @@ class PersonalMusic extends ChangeNotifier {
       'dirtySettings': _dirtySettings,
     });
     _saving = _saving.catchError((Object _) {}).then((_) async {
-      await prefs.setString(key('personal_music_v1'), encoded);
+      await state.setString(key('personal_music_v1'), encoded);
     });
     unawaited(
       _saving.catchError((Object e) {
@@ -590,18 +594,35 @@ class PersonalMusic extends ChangeNotifier {
               'downloadedOnly',
               'storageBudgetMb',
               'downloadQuality',
+              'autoUploadLikedLocal',
             }.contains(k),
           );
         await _userCollection('preferences').doc('listening').set(row);
         if (revision == settings.values['updatedAt']) _dirtySettings = false;
       }
       syncError = null;
+      _syncFailures = 0;
     } catch (e) {
+      _syncFailures = (_syncFailures + 1).clamp(1, 5);
       _syncFailed(e);
     } finally {
       _writing = false;
       syncing = false;
-      if (!_disposed) changed(sync: false);
+      if (!_disposed) {
+        changed(sync: false);
+        if (_dirtyPlaylists.isNotEmpty ||
+            _dirtyActivity.isNotEmpty ||
+            _dirtyDays.isNotEmpty ||
+            _dirtySettings) {
+          _syncTimer?.cancel();
+          _syncTimer = Timer(
+            Duration(
+              seconds: _syncFailures == 0 ? 2 : 5 * (1 << _syncFailures),
+            ),
+            () => unawaited(syncNow()),
+          );
+        }
+      }
     }
   }
 
@@ -617,19 +638,28 @@ class PersonalMusic extends ChangeNotifier {
 }
 
 /// Old device-global activity is claimed by the first signed-in account once.
-Future<void> migrateMusicAccount(SharedPreferences prefs, String uid) async {
-  if (uid == 'guest' || prefs.getString('musicLegacyOwner') != null) return;
+Future<void> migrateMusicAccount(
+  SharedPreferences prefs,
+  String uid, {
+  MusicStateStore? state,
+}) async {
+  final store = state ?? MusicStateStore(prefs);
+  if (uid == 'guest' || store.getString('musicLegacyOwner') != null) return;
   for (final name in [
     'likedSongIds',
     'recentSongIds',
     'recent_stream_history',
   ]) {
-    final list = prefs.getStringList(name);
-    if (list != null) await prefs.setStringList('user:$uid:$name', list);
+    final list = store.getStringList(name);
+    if (list != null && store.getStringList('user:$uid:$name') == null) {
+      await store.setStringList('user:$uid:$name', list);
+    }
   }
   for (final name in ['media_library_v1', 'offlineSongs', 'offlineMedia']) {
-    final value = prefs.getString(name);
-    if (value != null) await prefs.setString('user:$uid:$name', value);
+    final value = store.getString(name);
+    if (value != null && store.getString('user:$uid:$name') == null) {
+      await store.setString('user:$uid:$name', value);
+    }
   }
-  await prefs.setString('musicLegacyOwner', uid);
+  await store.setString('musicLegacyOwner', uid);
 }

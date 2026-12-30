@@ -13,7 +13,7 @@ import 'music_transfer.dart';
 import 'phone_services.dart';
 
 /// Fallback installed version of nexMusic (matches pubspec.yaml).
-const String currentAppVersion = '0.4.23+8046';
+const String currentAppVersion = '0.4.24+8047';
 
 class AppUpdateInfo {
   const AppUpdateInfo({
@@ -55,6 +55,31 @@ class AppUpdateService {
   static const _repoName = 'nexMusic';
   static const _releaseApiUrl =
       'https://api.github.com/repos/$_repoOwner/$_repoName/releases/latest';
+
+  /// Release notes are written for listeners. Ignore generated repository
+  /// metadata even if it appears in an older or manually edited release.
+  static String featureSummary(String? body) {
+    final lines = <String>[];
+    for (final raw in (body ?? '').split('\n')) {
+      var line = raw.trim();
+      if (line.isEmpty ||
+          line.startsWith('#') ||
+          RegExp(
+            r'github\.com|https?://|@[A-Za-z0-9_-]+|full changelog|new contributors|pull request|commit\s+[a-f0-9]{7,}',
+            caseSensitive: false,
+          ).hasMatch(line)) {
+        continue;
+      }
+      line = line
+          .replaceFirst(RegExp(r'^[-*]\s+'), '• ')
+          .replaceAll('**', '')
+          .replaceAll('`', '');
+      if (line.length > 160) line = '${line.substring(0, 157).trimRight()}…';
+      lines.add(line);
+      if (lines.length == 4) break;
+    }
+    return lines.isEmpty ? 'Bug fixes and improvements.' : lines.join('\n');
+  }
 
   /// Parses a version string like '0.2.0+4002' or 'v0.2.1+4003' into (versionName, buildNumber).
   static ({String name, int build}) parseVersion(String versionString) {
@@ -223,7 +248,7 @@ class AppUpdateService {
       }
 
       final parsed = parseVersion(versionCandidate);
-      final notes = data['body'] as String? ?? 'Bug fixes and improvements.';
+      final notes = featureSummary(data['body'] as String?);
       final published = DateTime.tryParse(
         data['published_at'] as String? ?? '',
       );

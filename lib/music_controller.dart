@@ -35,12 +35,15 @@ import 'listening_player.dart';
 import 'music_downloads.dart';
 import 'music_transfer.dart';
 import 'music_lyrics.dart';
+import 'music_state_store.dart';
 import 'music_device.dart';
 import 'music_artists.dart';
 import 'song_languages.dart';
 
 part 'listening_controller.dart';
 part 'stream_upload_controller.dart';
+part 'cloud_cleanup_controller.dart';
+part 'liked_upload_controller.dart';
 
 /// File types accepted for public uploads: the audio and video formats
 /// Cloudinary stores. Phones play most of them directly; the rest are
@@ -339,6 +342,7 @@ Future<void> _deleteQuietly(File? file) async {
 class MusicController extends ChangeNotifier {
   MusicController(
     SharedPreferences preferences, {
+    MusicStateStore? state,
     FirebaseAuth? auth,
     FirebaseFirestore? firestore,
     AudioPlayer? player,
@@ -348,6 +352,7 @@ class MusicController extends ChangeNotifier {
     List<MusicProvider>? musicProviders,
   }) : this._withFirebase(
          preferences,
+         state ?? MusicStateStore(preferences),
          auth,
          firestore,
          player ?? createMusicPlayer(),
@@ -358,6 +363,7 @@ class MusicController extends ChangeNotifier {
 
   MusicController._withFirebase(
     this._prefs,
+    this._state,
     this._auth,
     this._firestore,
     this._audio,
@@ -388,13 +394,13 @@ class MusicController extends ChangeNotifier {
     darkMode = _prefs.getBool('darkMode') ?? false;
     browserPillOne = _prefs.getString('browserPillOne');
     browserPillTwo = _prefs.getString('browserPillTwo');
-    liked.addAll(_prefs.getStringList(_accountKey('likedSongIds')) ?? const []);
+    liked.addAll(_state.getStringList(_accountKey('likedSongIds')) ?? const []);
     recentSongIds.addAll(
-      _prefs.getStringList(_accountKey('recentSongIds')) ?? const [],
+      _state.getStringList(_accountKey('recentSongIds')) ?? const [],
     );
     try {
       final saved = jsonDecode(
-        _prefs.getString(_accountKey('offlineSongs')) ?? '{}',
+        _state.getString(_accountKey('offlineSongs')) ?? '{}',
       );
       if (saved is Map) {
         offlineSongs.addAll(
@@ -402,11 +408,12 @@ class MusicController extends ChangeNotifier {
         );
       }
     } catch (_) {
-      _prefs.remove(_accountKey('offlineSongs'));
+      _state.remove(_accountKey('offlineSongs'));
     }
+    if (!kIsWeb) downloads.restoreIndex();
     try {
       final streamList =
-          _prefs.getStringList(_accountKey('recent_stream_history')) ??
+          _state.getStringList(_accountKey('recent_stream_history')) ??
           const [];
       for (final str in streamList) {
         final decoded = jsonDecode(str);
@@ -416,7 +423,7 @@ class MusicController extends ChangeNotifier {
         }
       }
     } catch (_) {
-      _prefs.remove(_accountKey('recent_stream_history'));
+      _state.remove(_accountKey('recent_stream_history'));
     }
     _initPlayback();
     if (_auth != null) {
@@ -445,6 +452,7 @@ class MusicController extends ChangeNotifier {
   }
 
   final SharedPreferences _prefs;
+  final MusicStateStore _state;
   SharedPreferences get preferences => _prefs;
 
   /// Device-local history and likes shared by music and video sources.
@@ -465,7 +473,10 @@ class MusicController extends ChangeNotifier {
   Timer? _uploadsDismiss;
   Set<String> _languageSelection = const {};
   Future<void> _languageUpdate = Future.value();
-  late final MusicLyricsService lyricsService = MusicLyricsService(_prefs);
+  late final MusicLyricsService lyricsService = MusicLyricsService(
+    _prefs,
+    state: _state,
+  );
   Future<void> _accountSwitch = Future.value();
   String _accountUid = 'guest';
   int _accountGeneration = 0;
@@ -510,7 +521,7 @@ class MusicController extends ChangeNotifier {
       _recentStreamSongs.removeRange(25, _recentStreamSongs.length);
     }
     final raw = _recentStreamSongs.map((s) => jsonEncode(s.toJson())).toList();
-    unawaited(_prefs.setStringList(_accountKey('recent_stream_history'), raw));
+    unawaited(_state.setStringList(_accountKey('recent_stream_history'), raw));
   }
 
   /// Public songs saved on this device for offline listening, by song id.
@@ -538,6 +549,17 @@ class MusicController extends ChangeNotifier {
 
   /// Current or most recent batch of public uploads.
   List<UploadItem> uploads = const [];
+  String? _uploadOwner;
+  bool _uploadSwitching = false;
+
+  /// Which upload on this phone holds each audio fingerprint, so the same file
+  /// twice in one batch is sent only once.
+  final Map<String, UploadItem> _hashHolders = {};
+  Timer? _cloudCleanupTimer;
+  bool _cleaningCloud = false;
+  bool _drainingLikedUploads = false;
+  Completer<void>? _uploadDrainFinished;
+  Completer<void>? _uploadStagingFinished;
   bool _drainingUploads = false;
   bool _uploadDrainAgain = false, _uploadsDisposed = false;
   StreamSubscription<List<ConnectivityResult>>? _uploadNetwork;
@@ -995,6 +1017,13 @@ class MusicController extends ChangeNotifier {
   bool ownsSong(Song song) => uid != null && song.ownerUid == uid;
   bool ownsCategory(MusicCategory category) =>
       uid != null && category.ownerUid == uid;
+  bool canManageSong(Song song) =>
+      !song.isLocal &&
+      !song.isProvider &&
+      !song.isPrivate &&
+      (ownsSong(song) || isOwnerAdmin);
+  bool canManageCategory(MusicCategory category) =>
+      ownsCategory(category) || isOwnerAdmin;
   bool isLiked(Song song) => liked.contains(song.id);
   bool isSongDownloaded(Song song) =>
       offlineSongs[song.id] != null &&
@@ -1308,6 +1337,7 @@ class MusicController extends ChangeNotifier {
 
   Future<void> signOut() async {
     await playback.stop();
+    await _suspendAccountUploads();
     await _presence(
       false,
     ).timeout(const Duration(seconds: 3), onTimeout: () {});
@@ -1616,11 +1646,12 @@ class MusicController extends ChangeNotifier {
   void toggleLike(Song song) {
     if (!liked.add(song.id)) liked.remove(song.id);
     unawaited(
-      _prefs.setStringList(_accountKey('likedSongIds'), liked.toList()),
+      _state.setStringList(_accountKey('likedSongIds'), liked.toList()),
     );
     library.setSongLiked(song, liked.contains(song.id));
     personal.recordLike(song, liked.contains(song.id));
     community.like(song, liked.contains(song.id));
+    unawaited(_updateLikedUploads([song], liked.contains(song.id)));
     notifyListeners();
   }
 
@@ -1692,6 +1723,8 @@ class MusicController extends ChangeNotifier {
     }
     if (_auth?.currentUser == null) return;
     _listenToCatalog();
+    _restoreAccountUploads();
+    unawaited(_flushCloudCleanup());
   }
 
   void _listenToCatalog() {
@@ -1712,6 +1745,7 @@ class MusicController extends ChangeNotifier {
             );
           }).toList()..sort(_byName);
           notifyListeners();
+          unawaited(_drainLikedUploads());
         }, onError: _onCatalogError),
       )
       ..add(
@@ -1737,7 +1771,6 @@ class MusicController extends ChangeNotifier {
         // Songs are soft-deleted, so this only happens when a document is
         // removed by hand in the Firebase console.
         byId.remove(doc.id);
-        _dropOfflineSong(doc.id);
         continue;
       }
       final updatedAt = row['updatedAt'];
@@ -1749,7 +1782,6 @@ class MusicController extends ChangeNotifier {
       }
       if (row['deleted'] == true) {
         byId.remove(doc.id);
-        _dropOfflineSong(doc.id);
       } else {
         byId[doc.id] = _songFromRow(doc.id, row);
       }
@@ -1888,13 +1920,17 @@ class MusicController extends ChangeNotifier {
     }
   }
 
-  /// Renames a category. Anyone signed in can rename any category.
+  /// Renames a category owned by the listener or managed by the administrator.
   Future<bool> renameCategory(MusicCategory category, String name) async {
     final cleanName = name.trim();
     final firestore = _firestore;
     if (firestore == null || uid == null) {
       notice = 'Sign in with Google to rename categories.';
       notifyListeners();
+      return false;
+    }
+    if (!canManageCategory(category)) {
+      announce('Only the category owner or administrator can rename it.');
       return false;
     }
     if (!_validCategoryName(cleanName)) {
@@ -1943,7 +1979,7 @@ class MusicController extends ChangeNotifier {
       .where((song) => song.inCategory(category.id))
       .toList();
 
-  /// Deletes a category; anyone signed in can delete any category. Songs also
+  /// Deletes a category the listener can manage. Songs also
   /// listed elsewhere just leave it. Songs listed only here are removed for
   /// everyone, which needs [withSongs]: the Firestore rules accept song
   /// changes only while their main category exists.
@@ -1955,6 +1991,13 @@ class MusicController extends ChangeNotifier {
     if (firestore == null || uid == null) {
       notice = 'Sign in with Google to delete categories.';
       notifyListeners();
+      return false;
+    }
+    if (!canManageCategory(category) ||
+        songsIn(category.id).any((song) => !canManageSong(song))) {
+      announce(
+        'Only the owner or administrator can remove this category and its songs.',
+      );
       return false;
     }
     final onlyHere = songsOnlyIn(category);
@@ -2048,7 +2091,10 @@ class MusicController extends ChangeNotifier {
         'updatedAt': FieldValue.serverTimestamp(),
       });
     }
-    return writes.commit();
+    return _queueCloudCleanup(batch.map((song) => song.id)).then((_) async {
+      await writes.commit();
+      unawaited(_flushCloudCleanup());
+    });
   }
 
   /// Forgets deleted songs on this phone: the list, queue, downloads, likes
@@ -2062,26 +2108,23 @@ class MusicController extends ChangeNotifier {
     library.removeSongs(ids);
     for (final id in ids) {
       playback.queue.remove(id);
-      personal.offlineTracks.remove(id);
+      // Keep completed device downloads available after catalogue removal.
     }
     personal.changed();
     await playback.queueChanged();
     songs = songs.where((item) => !ids.contains(item.id)).toList();
     queue = queue.where((item) => !ids.contains(item.id)).toList();
-    for (final id in ids) {
-      _dropOfflineSong(id);
-    }
     if (liked.any(ids.contains)) {
       liked.removeAll(ids);
       unawaited(
-        _prefs.setStringList(_accountKey('likedSongIds'), liked.toList()),
+        _state.setStringList(_accountKey('likedSongIds'), liked.toList()),
       );
     }
     final recentCount = recentSongIds.length;
     recentSongIds.removeWhere(ids.contains);
     if (recentSongIds.length != recentCount) {
       unawaited(
-        _prefs.setStringList(_accountKey('recentSongIds'), recentSongIds),
+        _state.setStringList(_accountKey('recentSongIds'), recentSongIds),
       );
     }
     if (ids.contains(current?.id)) {
@@ -2094,6 +2137,86 @@ class MusicController extends ChangeNotifier {
   }
 
   // ── Public uploads ───────────────────────────────────────────────────────
+
+  String _uploadKey(String owner) => 'user:$owner:upload_queue_v1';
+
+  Future<void> _saveUploadQueue() async {
+    final owner = _uploadOwner;
+    if (owner == null) return;
+    await _state.setString(
+      _uploadKey(owner),
+      jsonEncode({
+        'paused': uploadsPaused,
+        'items': [
+          for (final item in uploads)
+            if (item.status == UploadStatus.queued ||
+                item.status == UploadStatus.uploading ||
+                item.status == UploadStatus.failed)
+              item.toQueueJson(),
+        ],
+      }),
+    );
+  }
+
+  void _restoreAccountUploads() {
+    final owner = uid;
+    if (owner == null || owner != _accountUid || _uploadOwner == owner) return;
+    _uploadOwner = owner;
+    _uploadSwitching = false;
+    try {
+      final row =
+          jsonDecode(_state.getString(_uploadKey(owner)) ?? '{}') as Map;
+      uploadsPaused = row['paused'] == true;
+      uploads = [
+        for (final item in (row['items'] as List? ?? []).whereType<Map>())
+          UploadItem.fromQueueJson(Map<String, dynamic>.from(item)),
+      ];
+    } catch (error) {
+      debugPrint('Restoring uploads: $error');
+      uploads = const [];
+    }
+    notifyListeners();
+    if (!uploadsPaused && uploading) unawaited(_drainUploads());
+  }
+
+  Future<void> _suspendAccountUploads() async {
+    if (_uploadOwner == null) return;
+    _uploadSwitching = true;
+    _uploadRecovery.clear(reset: true);
+    _pullBack(UploadStatus.queued);
+    await _uploadStagingFinished?.future;
+    await _uploadDrainFinished?.future;
+    await _saveUploadQueue();
+    uploads = const [];
+    _uploadOwner = null;
+    uploadsPaused = false;
+    _uploadsDismiss?.cancel();
+  }
+
+  Future<void> _stageUpload(UploadItem item, String owner) async {
+    if (!_state.hasDatabase || kIsWeb || item.path.startsWith('content://')) {
+      return;
+    }
+    final root = await getApplicationSupportDirectory();
+    final folder = await Directory(
+      path.join(
+        root.path,
+        'upload_queue',
+        musicStorageId(owner),
+        item.catalogId!,
+      ),
+    ).create(recursive: true);
+    final source = item.path;
+    final target = path.join(folder.path, 'audio${path.extension(item.name)}');
+    if (path.equals(source, target)) return;
+    final saved = File(target);
+    if (!await saved.exists() || await saved.length() != item.sizeBytes) {
+      final partial = await File(source).copy('$target.part');
+      await partial.rename(target);
+    }
+    item.path = saved.path;
+    discardTemporaryCopy(source);
+  }
 
   /// Uploads [items] into [categoryId] and any [extraCategoryIds], a few files
   /// at a time. Progress is reported through [uploads].
@@ -2114,7 +2237,11 @@ class MusicController extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    if (_auth?.currentUser == null || _firestore == null) {
+    final owner = uid;
+    if (owner == null ||
+        _firestore == null ||
+        owner != _accountUid ||
+        _uploadSwitching) {
       notice = 'Sign in with Google to upload.';
       notifyListeners();
       return;
@@ -2143,6 +2270,7 @@ class MusicController extends ChangeNotifier {
     ].take(maxSongCategories - 1).toList();
     for (final item in items) {
       item
+        ..catalogId ??= _firestore.collection('songs').doc().id
         ..categoryId = categoryId
         ..extraCategoryIds = extra
         ..status = UploadStatus.queued
@@ -2152,7 +2280,28 @@ class MusicController extends ChangeNotifier {
     _reportedUploads.clear();
     _uploadRecovery.clear(reset: true);
     uploadsPaused = false;
+    _uploadOwner = owner;
     uploads = List.of(items);
+    final stagingFinished = _uploadStagingFinished = Completer<void>();
+    try {
+      await _saveUploadQueue();
+      for (final item in items) {
+        try {
+          await _stageUpload(item, owner);
+        } on FileSystemException catch (error) {
+          item
+            ..status = UploadStatus.failed
+            ..error = 'Could not save the upload file: ${error.message}';
+        }
+        await _saveUploadQueue();
+      }
+      await _saveUploadQueue();
+    } catch (error) {
+      announce('Could not save upload queue: $error');
+      return;
+    } finally {
+      stagingFinished.complete();
+    }
     notifyListeners();
     await _drainUploads();
   }
@@ -2167,6 +2316,7 @@ class MusicController extends ChangeNotifier {
       }
     }
     notifyListeners();
+    await _saveUploadQueue();
     if (uploadsWaiting) {
       await resumeUploads();
       return;
@@ -2181,6 +2331,7 @@ class MusicController extends ChangeNotifier {
     uploadsPaused = true;
     _uploadRecovery.clear();
     _pullBack(UploadStatus.queued);
+    unawaited(_saveUploadQueue());
     notifyListeners();
   }
 
@@ -2192,6 +2343,7 @@ class MusicController extends ChangeNotifier {
       if (item.status == UploadStatus.queued) item.error = null;
     }
     notifyListeners();
+    await _saveUploadQueue();
     await _drainUploads();
   }
 
@@ -2208,6 +2360,7 @@ class MusicController extends ChangeNotifier {
       }
     }
     _pullBack(UploadStatus.cancelled);
+    unawaited(_saveUploadQueue());
     notifyListeners();
     // A paused batch has no worker left to sum it up.
     if (!_drainingUploads) _finishUploads();
@@ -2233,19 +2386,34 @@ class MusicController extends ChangeNotifier {
       discardPicked(item);
     }
     uploads = const [];
+    unawaited(_saveUploadQueue());
     notifyListeners();
+    unawaited(_drainLikedUploads());
   }
 
   Future<void> _drainUploads() async {
-    if (_uploadsDisposed || uploadsPaused || uploadsWaiting) return;
+    if (_uploadsDisposed ||
+        _uploadSwitching ||
+        _uploadOwner != uid ||
+        uploadsPaused ||
+        uploadsWaiting) {
+      return;
+    }
     if (_drainingUploads) {
       _uploadDrainAgain = true;
       return;
     }
     _drainingUploads = true;
+    final finished = _uploadDrainFinished = Completer<void>();
     Future<void> worker() async {
       while (true) {
-        if (_uploadsDisposed || uploadsPaused || uploadsWaiting) return;
+        if (_uploadsDisposed ||
+            _uploadSwitching ||
+            _uploadOwner != uid ||
+            uploadsPaused ||
+            uploadsWaiting) {
+          return;
+        }
         UploadItem? next;
         for (final item in uploads) {
           if (item.status == UploadStatus.queued) {
@@ -2266,7 +2434,8 @@ class MusicController extends ChangeNotifier {
       // The upload screen and home banner show the summary inside the app;
       // the notification covers a phone that is in a pocket.
       _drainingUploads = false;
-      if (!_uploadsDisposed) {
+      finished.complete();
+      if (!_uploadsDisposed && !_uploadSwitching) {
         notifyListeners();
         _finishUploads();
         if (_uploadDrainAgain && !uploadsPaused && !uploadsWaiting) {
@@ -2286,7 +2455,10 @@ class MusicController extends ChangeNotifier {
     final user = _auth?.currentUser;
     final firestore = _firestore;
     try {
-      if (user == null || firestore == null) {
+      if (user == null ||
+          firestore == null ||
+          user.uid != _uploadOwner ||
+          _uploadSwitching) {
         throw const _UploadFailure('Sign in with Google again.');
       }
       final kind = uploadKindFor(item.name);
@@ -2315,6 +2487,7 @@ class MusicController extends ChangeNotifier {
       }
 
       if (item.uploadedUrl == null) {
+        await _stageUpload(item, user.uid);
         // Files from the native chooser are content URIs. Each is copied into
         // the cache only while it uploads, so a big batch never fills the
         // phone and Android cannot evict files still waiting in the queue.
@@ -2327,6 +2500,31 @@ class MusicController extends ChangeNotifier {
             ? await phone!.copyToCache(item.path, item.name)
             : item.path;
         try {
+          final hash = item.contentHash = await musicFileHash(File(localPath));
+          if (_uploadSwitching ||
+              _stopTo.containsKey(item) ||
+              uid != user.uid) {
+            throw const _UploadFailure('Upload paused.');
+          }
+          final holder = _hashHolders[hash];
+          final heldElsewhere =
+              holder != null &&
+              !identical(holder, item) &&
+              uploads.contains(holder) &&
+              const {
+                UploadStatus.queued,
+                UploadStatus.uploading,
+                UploadStatus.done,
+              }.contains(holder.status);
+          if (!heldElsewhere) _hashHolders[hash] = item;
+          if (heldElsewhere || !await _claimUploadFingerprint(item, user.uid)) {
+            item.status = UploadStatus.skipped;
+            item.error =
+                'This audio file already exists in the library or upload queue.';
+            discardPicked(item);
+            return;
+          }
+          await _saveUploadQueue();
           if (!item.artistRead && item.artist.isEmpty && phone != null) {
             item.artistRead = true;
             try {
@@ -2343,9 +2541,15 @@ class MusicController extends ChangeNotifier {
             ..uploadedUrl = result.url
             ..uploadedPublicId = result.publicId
             ..durationMs = result.durationMs;
+          await _saveUploadQueue();
         } finally {
           if (chosen) discardTemporaryCopy(localPath);
         }
+      }
+
+      if (uid != user.uid || _uploadSwitching) {
+        item.status = UploadStatus.queued;
+        return;
       }
 
       final reference = firestore.collection('songs').doc(item.catalogId);
@@ -2375,6 +2579,7 @@ class MusicController extends ChangeNotifier {
                 'categoryIds': [item.categoryId, ...item.extraCategoryIds],
               'url': url,
               'publicId': item.uploadedPublicId,
+              if (item.contentHash != null) 'contentHash': item.contentHash,
               'sizeBytes': item.sizeBytes,
               'durationMs': item.durationMs,
               'ownerUid': user.uid,
@@ -2473,7 +2678,48 @@ class MusicController extends ChangeNotifier {
         if (stop == UploadStatus.cancelled) discardPicked(item);
       }
       if (!_uploadsDisposed) notifyListeners();
+      await _saveUploadQueue();
     }
+  }
+
+  /// Claims the file's fingerprint for this upload. False means the same audio
+  /// is already in the Library or being uploaded by someone else.
+  Future<bool> _claimUploadFingerprint(UploadItem item, String owner) async {
+    final firestore = _firestore!;
+    final reference = firestore
+        .collection('songFingerprints')
+        .doc(item.contentHash);
+    return firestore.runTransaction((transaction) async {
+      final existing = (await transaction.get(reference)).data();
+      if (existing != null && existing['songId'] != item.catalogId) {
+        final song = (await transaction.get(
+          firestore.collection('songs').doc(existing['songId'] as String),
+        )).data();
+        final updated = existing['updatedAt'];
+        final expired =
+            updated is Timestamp &&
+            updated.toDate().isBefore(
+              DateTime.now().subtract(const Duration(days: 1)),
+            );
+        // This account's own claim whose song was never saved (a cancelled
+        // or failed upload) is reused, so picking the file again works.
+        final abandoned = song == null && existing['ownerUid'] == owner;
+        if (song?['deleted'] != true &&
+            !(song == null && expired) &&
+            !abandoned) {
+          return false;
+        }
+      }
+      if (uid != owner || _uploadSwitching) {
+        throw const _UploadFailure('Account changed.');
+      }
+      transaction.set(reference, {
+        'songId': item.catalogId,
+        'ownerUid': owner,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+      return true;
+    });
   }
 
   /// Sends one file to Cloudinary as an unsigned upload with byte progress.
@@ -2493,6 +2739,7 @@ class MusicController extends ChangeNotifier {
     final head = utf8.encode(
       '${field('upload_preset', cloudinaryUploadPreset)}'
       '${field('folder', 'nexmusic')}'
+      '${field('public_id', item.contentHash ?? item.catalogId!)}'
       '--$boundary\r\n'
       'Content-Disposition: form-data; name="file"; filename="upload$extension"\r\n'
       'Content-Type: application/octet-stream\r\n\r\n',
@@ -2594,6 +2841,21 @@ class MusicController extends ChangeNotifier {
         unawaited(phone?.releaseUri(filePath));
       } else {
         discardTemporaryCopy(filePath);
+        if (_state.hasDatabase && !kIsWeb) {
+          unawaited(
+            getApplicationSupportDirectory()
+                .then((root) async {
+                  if (path.isWithin(
+                    path.join(root.path, 'upload_queue'),
+                    filePath,
+                  )) {
+                    final file = File(filePath);
+                    if (await file.exists()) await file.delete();
+                  }
+                })
+                .catchError((Object _) {}),
+          );
+        }
       }
     }
   }
@@ -2737,7 +2999,7 @@ class MusicController extends ChangeNotifier {
   }
 
   /// Renames an upload or changes its categories, the first of which is its
-  /// main one. Anyone signed in can edit any upload.
+  /// main one. Only the uploader or administrator can edit it.
   Future<bool> updateSong(
     Song song, {
     required String title,
@@ -2750,6 +3012,10 @@ class MusicController extends ChangeNotifier {
     if (firestore == null || uid == null) {
       notice = 'Sign in with Google to edit songs.';
       notifyListeners();
+      return false;
+    }
+    if (!canManageSong(song)) {
+      announce('Only the uploader or administrator can edit this song.');
       return false;
     }
     if (!_validTitle(cleanTitle)) {
@@ -2807,9 +3073,7 @@ class MusicController extends ChangeNotifier {
     }
   }
 
-  /// Removes an upload from everyone's list. Anyone signed in can delete any
-  /// upload. The file stays on Cloudinary because deleting it needs the
-  /// account's API secret.
+  /// Removes an upload and queues authenticated Cloudinary cleanup.
   Future<bool> deleteSong(Song song) async {
     final firestore = _firestore;
     if (firestore == null || uid == null) {
@@ -2817,13 +3081,19 @@ class MusicController extends ChangeNotifier {
       notifyListeners();
       return false;
     }
+    if (!canManageSong(song)) {
+      announce('Only the uploader or administrator can delete this song.');
+      return false;
+    }
     try {
+      await _queueCloudCleanup([song.id]);
       // A soft delete lets other phones sync the removal cheaply.
       await firestore.collection('songs').doc(song.id).update({
         'deleted': true,
         'updatedAt': FieldValue.serverTimestamp(),
       });
       await _forgetSongs({song.id});
+      unawaited(_flushCloudCleanup());
       unawaited(phone?.report(songDeleteActivity(song.title)));
       notice = 'Song removed for everyone.';
       notifyListeners();
@@ -2858,19 +3128,7 @@ class MusicController extends ChangeNotifier {
 
   Future<void> removeSongDownload(Song song) => downloads.remove(song.id);
 
-  void _dropOfflineSong(String id) {
-    final localPath = offlineSongs.remove(id);
-    if (localPath == null) return;
-    unawaited(_saveOfflineSongs());
-    if (!kIsWeb) {
-      unawaited(
-        File(localPath).delete().then<void>((_) {}, onError: (Object _) {}),
-      );
-    }
-  }
-
-  Future<void> _saveOfflineSongs() =>
-      _prefs.setString(_accountKey('offlineSongs'), jsonEncode(offlineSongs));
+  Future<void> _saveOfflineSongs() => downloads.saveIndex();
 
   /// Android phones keep downloads in the shared Music/nexMusic folder, where
   /// file managers and other players can see them.
@@ -2879,13 +3137,20 @@ class MusicController extends ChangeNotifier {
       !kIsWeb &&
       defaultTargetPlatform == TargetPlatform.android;
 
-  Future<String?> _saveInMusicFolder(File file, Song song) async {
+  Future<String?> _saveInMusicFolder(
+    File file,
+    Song song, {
+    String? account,
+  }) async {
     final name = musicFileName(song, file.path);
     if (name == null) return null;
+    final extension = path.extension(name);
+    final uniqueName =
+        '${path.basenameWithoutExtension(name)} [${musicStorageId('${account ?? _accountUid}:${song.id}').substring(0, 16)}]$extension';
     return phone!.saveToMusicFolder(
       file.path,
-      name: name,
-      mimeType: musicMimeType(name),
+      name: uniqueName,
+      mimeType: musicMimeType(uniqueName),
     );
   }
 
@@ -3096,6 +3361,7 @@ class MusicController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _cloudCleanupTimer?.cancel();
     _moveDownloadsTimer?.cancel();
     _uploadsDismiss?.cancel();
     for (final job in List.of(streamUploadJobs)) {

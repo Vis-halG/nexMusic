@@ -114,6 +114,18 @@ List<Widget> _listeningSongActions(
           ),
         ),
       ),
+    if (song.isLocal &&
+        song.localFolder == 'Imported files' &&
+        song.url.startsWith('file:'))
+      action(Icons.delete_outline, 'Remove imported file', () async {
+        final confirmed = await _confirm(
+          context,
+          title: 'Remove "${song.title}"?',
+          body: 'The app’s imported copy will be deleted from this device.',
+          action: 'Remove',
+        );
+        if (confirmed) await music.removeImportedAudio(song);
+      }),
     action(Icons.visibility_off_outlined, 'Hide from recommendations', () {
       music.personal.hide(song);
       music.announce('Hidden from recommendations');
@@ -1160,6 +1172,32 @@ class MusicDownloadsScreen extends StatelessWidget {
             value: music.personal.settings.smartDownloads,
             onChanged: (v) => music.setListeningSetting('smartDownloads', v),
           ),
+          if (music.signedIn && !kIsWeb)
+            SwitchListTile(
+              title: const Text('Upload liked imported songs'),
+              subtitle: const Text(
+                'Publish your own imported audio to the shared library when you like it.',
+              ),
+              value: music.personal.settings.flag('autoUploadLikedLocal'),
+              onChanged: (value) async {
+                if (value &&
+                    !await _confirm(
+                      context,
+                      title: 'Publish liked imported audio?',
+                      body:
+                          'Enable this only for audio you have permission to share. Your liked imported files will be uploaded to the public library.',
+                      action: 'Enable',
+                    )) {
+                  return;
+                }
+                if (context.mounted) {
+                  await music.setListeningSetting(
+                    'autoUploadLikedLocal',
+                    value,
+                  );
+                }
+              },
+            ),
           ListTile(
             title: const Text('Download quality'),
             subtitle: Text(
@@ -1814,20 +1852,59 @@ Future<void> _importDeviceAudio(
 }) => _featureTask(context, () async {
   final music = context.read<MusicController>(), account = music.personal;
   final picked = await FilePicker.pickFiles(type: FileType.audio);
-  if (picked.isEmpty) return;
+  if (picked.isEmpty || account != music.personal) return;
   final documents = await getApplicationDocumentsDirectory();
   final folder = Directory('${documents.path}/local_music/${account.uid}');
   await folder.create(recursive: true);
+  var imported = 0, duplicates = 0;
   for (final file in picked) {
+    if (account != music.personal) return;
     if (file.path == null) continue;
-    final id = newMusicId(), extension = file.extension ?? 'mp3';
-    final copied = await File(file.path!).copy('${folder.path}/$id.$extension');
+    final source = File(file.path!);
+    final size = await source.length();
+    final hash = await musicFileHash(source);
+    final id = 'imported:$hash';
+    final existing = [
+      ...account.localTracks.values,
+      ...account.longformTracks.values,
+    ];
+    var duplicate = existing.any(
+      (song) =>
+          song.id == 'local:$id' &&
+          song.url.startsWith('file:') &&
+          File.fromUri(Uri.parse(song.url)).existsSync(),
+    );
+    for (final song in existing.where(
+      (song) =>
+          song.sizeBytes == size &&
+          song.localFolder == 'Imported files' &&
+          song.url.startsWith('file:'),
+    )) {
+      if (duplicate) break;
+      final old = File.fromUri(Uri.parse(song.url));
+      if (await old.exists() && await musicFileHash(old) == hash) {
+        duplicate = true;
+      }
+    }
+    if (duplicate) {
+      duplicates++;
+      continue;
+    }
+    if (account != music.personal) return;
+    final extension = file.extension ?? 'mp3';
+    final target = File('${folder.path}/$hash.$extension');
+    final partial = await source.copy('${target.path}.part');
+    if (account != music.personal) {
+      await partial.delete();
+      return;
+    }
+    final copied = await partial.rename(target.path);
     final song = Song(
       id: 'local:$id',
       title: file.name.replaceFirst(RegExp(r'\.[^.]+$'), ''),
       kind: 'audio',
       url: copied.uri.toString(),
-      sizeBytes: await file.length(),
+      sizeBytes: size,
       contentType: audiobook ? 'audiobook' : 'music',
       localFolder: 'Imported files',
     );
@@ -1836,9 +1913,13 @@ Future<void> _importDeviceAudio(
     } else {
       account.localTracks[song.id] = song;
     }
+    imported++;
+    account.changed();
+    await account.saved;
   }
-  account.changed();
-  if (context.mounted) music.announce('Files imported to this device');
+  if (context.mounted) {
+    music.announce('$imported imported, $duplicates already in your library');
+  }
 });
 
 class LongformScreen extends StatelessWidget {

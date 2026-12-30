@@ -11,6 +11,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.annotation.RequiresApi
 import java.io.File
+import java.security.MessageDigest
 
 /**
  * Keeps finished downloads in the shared Music/nexMusic folder, where file
@@ -35,12 +36,25 @@ object MusicFolder {
         require(source.isFile && source.length() > 0) { "The downloaded file is missing." }
         val existing = File(publicFolder(), name)
         // The same song saved earlier is reused rather than copied again.
-        if (existing.isFile && existing.length() == source.length()) return existing.absolutePath
+        if (existing.isFile && existing.length() == source.length() && digest(existing).contentEquals(digest(source))) return existing.absolutePath
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             saveWithMediaStore(context, source, name, mime)
         } else {
             saveDirectly(context, source, name, mime)
         }
+    }
+
+    private fun digest(file: File): ByteArray {
+        val hash = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(256 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                hash.update(buffer, 0, count)
+            }
+        }
+        return hash.digest()
     }
 
     @Suppress("DEPRECATION")
