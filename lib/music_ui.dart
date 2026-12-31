@@ -99,10 +99,15 @@ void _push(BuildContext context, Widget screen) {
   );
 }
 
+/// Plays [song] with [queue] as Up next. With [radio], Up next is songs
+/// similar to [song] instead, as after a search, where the other results are
+/// just other matches for the words typed and not what the listener wants
+/// next.
 Future<void> _openSong(
   BuildContext context,
   Song song, {
   List<Song>? queue,
+  bool radio = false,
 }) async {
   final selection = context.read<SongSelection?>();
   if (selection != null && selection.active && queue != null) {
@@ -111,6 +116,19 @@ Future<void> _openSong(
   }
   final music = context.read<MusicController>();
   if (!music.allowsSong(song)) return;
+  if (radio) {
+    // A Library upload JioSaavn cannot match continues with its category.
+    var fallback = const <Song>[];
+    if (!song.isProvider && song.categoryId.isNotEmpty) {
+      fallback = music.songsIn(song.categoryId);
+    }
+    if (!song.isProvider && fallback.length < 2) fallback = queue ?? fallback;
+    await music.startRadio(
+      song.asAudio,
+      fallback: fallback.map((track) => track.asAudio).toList(),
+    );
+    return;
+  }
   // nexMusic plays audio only. Video entries saved by older versions play
   // their sound like any other song.
   await music.play(
@@ -3007,6 +3025,8 @@ class _SpotifyStreamViewState extends State<_SpotifyStreamView> {
                 key: ValueKey(tracks[index].id),
                 song: tracks[index],
                 queue: tracks,
+                // Feeds play as a list; a search plays similar songs next.
+                radio: _search.text.trim().isNotEmpty,
               ),
             ),
           SliverToBoxAdapter(
@@ -3665,6 +3685,7 @@ class _SpotifyBrowseViewState extends State<_SpotifyBrowseView> {
                                 song: song,
                                 queue: onlineSongs,
                                 selectionSongs: selectableResults,
+                                radio: true,
                               ),
                           ],
                           if (searchResults.isNotEmpty) ...[
@@ -3683,6 +3704,7 @@ class _SpotifyBrowseViewState extends State<_SpotifyBrowseView> {
                                 song: song,
                                 queue: searchResults,
                                 selectionSongs: selectableResults,
+                                radio: true,
                               ),
                           ],
                         ],
@@ -3937,11 +3959,15 @@ class SongTile extends StatelessWidget {
     required this.queue,
     this.trailing,
     this.selectionSongs,
+    this.radio = false,
   });
   final Song song;
   final List<Song> queue;
   final Widget? trailing;
   final List<Song>? selectionSongs;
+
+  /// Tapping plays similar songs next instead of [queue] (search results).
+  final bool radio;
 
   @override
   Widget build(BuildContext context) {
@@ -4025,7 +4051,7 @@ class SongTile extends StatelessWidget {
                   onPressed: () => _songActions(context, song),
                   icon: Icon(Icons.more_vert_rounded, color: _muted(context)),
                 ),
-      onTap: () => _openSong(context, song, queue: queue),
+      onTap: () => _openSong(context, song, queue: queue, radio: radio),
       onLongPress: () => _selectSong(context, song, selectionSongs ?? queue),
     );
   }

@@ -28,6 +28,11 @@ class _SearchProvider extends FakeMusicProvider {
 
   final queries = <String>[];
   final pending = <String, Completer<List<Song>>>{};
+  List<Song> radio = [];
+
+  @override
+  Future<List<Song>> loadRadio(String sourceId, {int limit = 25}) async =>
+      radio;
 
   @override
   Future<List<Song>> searchSongs(
@@ -115,6 +120,70 @@ void main() {
       tester.getTopLeft(find.text('Online songs')).dy,
       lessThan(tester.getTopLeft(find.text('Library')).dy),
     );
+    await _finish(tester, music);
+  });
+
+  testWidgets('a played search result is followed by similar songs', (
+    tester,
+  ) async {
+    final provider =
+        _SearchProvider([
+            _song('first', online: true),
+            _song('second', online: true),
+          ])
+          ..radio = [
+            _song('similar-a', online: true, title: 'Calm A'),
+            _song('similar-b', online: true, title: 'Calm B'),
+          ];
+    final music = await _music(provider);
+    await _show(tester, music, home: const SearchScreen());
+    await tester.enterText(find.byType(TextField), 'Match');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Match first'));
+    await tester.pumpAndSettle();
+    final queued = music.playback.queue.tracks.map((s) => s.id).toList();
+    expect(music.current?.id, 'first');
+    expect(queued.first, 'first');
+    expect(queued, containsAll(['similar-a', 'similar-b']));
+    expect(queued, isNot(contains('second')));
+    await _finish(tester, music);
+  });
+
+  testWidgets('an unmatched Library search result continues its category', (
+    tester,
+  ) async {
+    final provider = _SearchProvider([]);
+    final music = await _music(provider)
+      ..songs = [
+        Song(
+          id: 'upload',
+          title: 'Match upload',
+          kind: 'audio',
+          url: 'https://example.test/upload.mp3',
+          categoryId: 'rain',
+        ),
+        Song(
+          id: 'same-category',
+          title: 'Thunder',
+          kind: 'audio',
+          url: 'https://example.test/thunder.mp3',
+          categoryId: 'rain',
+        ),
+        Song(
+          id: 'other-match',
+          title: 'Match other',
+          kind: 'audio',
+          url: 'https://example.test/other.mp3',
+          categoryId: 'pop',
+        ),
+      ];
+    await _show(tester, music, home: const SearchScreen());
+    await tester.enterText(find.byType(TextField), 'Match');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Match upload'));
+    await tester.pumpAndSettle();
+    final queued = music.playback.queue.tracks.map((s) => s.id).toList();
+    expect(queued, ['upload', 'same-category']);
     await _finish(tester, music);
   });
 

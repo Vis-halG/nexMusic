@@ -1496,22 +1496,32 @@ class MusicController extends ChangeNotifier {
     );
   }
 
-  /// Plays [song] and loads JioSaavn recommendations into the queue.
-  Future<void> startRadio(Song song) async {
+  /// Plays [song] and loads JioSaavn recommendations into the queue. The
+  /// previous queue is dropped at once, so Next never plays an unrelated list
+  /// while the recommendations load. [fallback] is queued when no similar
+  /// songs are found, for example a Library upload JioSaavn does not know.
+  Future<void> startRadio(Song song, {List<Song> fallback = const []}) async {
     final account = personal;
-    await play(song);
+    await play(song, from: [song]);
+    var similar = <Song>[];
     try {
-      final radioTracks = await fetchRadioForSong(song, limit: 30);
-      final filtered = radioTracks.where((t) => t.id != song.id).toList();
-      if (filtered.isNotEmpty &&
-          account == personal &&
-          current?.id == song.id) {
-        playback.queue.replace([song, ...filtered], song);
-        await playback.queueChanged();
-      }
+      similar = (await fetchRadioForSong(
+        song,
+        limit: 30,
+      )).where((t) => t.id != song.id).toList();
     } catch (e) {
       debugPrint('startRadio error: $e');
     }
+    if (similar.isEmpty) {
+      similar = fallback.where((t) => t.id != song.id).toList();
+    }
+    if (similar.isEmpty || account != personal || current?.id != song.id) {
+      return;
+    }
+    // Keep anything the listener queued meanwhile, then the similar songs.
+    final queued = playback.queue.tracks.where((t) => t.id != song.id);
+    playback.queue.replace([song, ...queued, ...similar], song);
+    await playback.queueChanged();
   }
 
   /// Returns songs similar to the user's last played stream track.

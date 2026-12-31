@@ -13,7 +13,7 @@ import 'music_transfer.dart';
 import 'phone_services.dart';
 
 /// Fallback installed version of nexMusic (matches pubspec.yaml).
-const String currentAppVersion = '0.4.24+8047';
+const String currentAppVersion = '0.4.25+8048';
 
 class AppUpdateInfo {
   const AppUpdateInfo({
