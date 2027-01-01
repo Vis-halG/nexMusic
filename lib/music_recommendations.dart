@@ -77,6 +77,28 @@ bool sameMusicRecording(Song a, Song b) {
       musicArtists(a.artist).intersection(musicArtists(b.artist)).isNotEmpty;
 }
 
+/// [tracks] without later copies of a recording, also across the Library and
+/// JioSaavn: an upload matched to a JioSaavn song counts as that song. Only
+/// for mixes; Library lists keep every upload so duplicates stay visible.
+List<Song> withoutRepeatedRecordings(Iterable<Song> tracks) {
+  final seen = MusicRecordingIndex<Song>((s) => s);
+  final recordings = <String>{};
+  final result = <Song>[];
+  for (final song in tracks) {
+    final recording = song.providerId == 'jiosaavn'
+        ? song.sourceId
+        : song.recordingId;
+    if (seen.contains(song) ||
+        (recording.isNotEmpty && recordings.contains(recording))) {
+      continue;
+    }
+    seen.add(song);
+    if (recording.isNotEmpty) recordings.add(recording);
+    result.add(song);
+  }
+  return result;
+}
+
 /// Uniqueness belongs to each collection; the same recording can be saved
 /// independently in any number of playlists or categories.
 List<Song> uniqueMusicTracks(Iterable<Song> tracks) {
@@ -138,6 +160,44 @@ Song? matchMusicSeed(Song seed, List<Song> candidates) {
     }
   }
   return best;
+}
+
+/// The recording of a Library upload among [candidates]. Uploads have no
+/// artist field and usually keep it in the title, like "Tum Ho - A.R.
+/// Rahman" or "Arijit Singh - Tum Hi Ho", so both halves are tried either way
+/// round before the title alone.
+Song? matchUploadedSong(Song upload, List<Song> candidates) {
+  final seeds = <Song>[];
+  if (upload.artist.trim().isEmpty) {
+    // "Ve Kamleya - Reprise - Madhusmita" splits at its last separator too.
+    for (final separator in {
+      upload.title.indexOf(' - '),
+      upload.title.lastIndexOf(' - '),
+    }) {
+      if (separator <= 0) continue;
+      final first = upload.title.substring(0, separator).trim();
+      final rest = upload.title.substring(separator + 3).trim();
+      if (first.isEmpty || rest.isEmpty) continue;
+      seeds
+        ..add(upload.copyWith(title: first, artist: rest))
+        ..add(upload.copyWith(title: rest, artist: first));
+    }
+  }
+  seeds.add(upload);
+  for (final seed in seeds) {
+    final match = matchMusicSeed(seed, candidates);
+    if (match == null) continue;
+    // Without an artist only the length tells a recording from covers and
+    // other songs of the same name.
+    if (musicArtists(seed.artist).isEmpty &&
+        (seed.durationMs <= 0 ||
+            match.durationMs <= 0 ||
+            (seed.durationMs - match.durationMs).abs() > 2000)) {
+      continue;
+    }
+    return match;
+  }
+  return null;
 }
 
 class MusicPreference {
@@ -282,6 +342,39 @@ class MusicTaste {
       queries.add('$preferred songs');
     }
     return queries;
+  }
+
+  /// The artists this listener plays and likes most, strongest first, named
+  /// as a song credits them.
+  List<String> favouriteArtists({int limit = 3}) {
+    _prepare();
+    final ranked = artists.entries.where((e) => e.value > 0).toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final names = <String>[];
+    for (final entry in ranked) {
+      if (names.length >= limit) break;
+      final name = _creditedName(entry.key);
+      if (name != null) names.add(name);
+    }
+    return names;
+  }
+
+  String? _creditedName(String key) {
+    for (final preference in preferences) {
+      for (final raw
+          in preference.song.artist
+              .replaceAll(_topicLabel, '')
+              .split(_artistSeparator)) {
+        if (normalizeMusicText(raw) == key) return raw.trim();
+      }
+    }
+    return null;
+  }
+
+  /// Whether [song] is by an artist this listener has a taste for.
+  bool likesArtistOf(Song song) {
+    _prepare();
+    return musicArtists(song.artist).any((a) => (artists[a] ?? 0) > 0);
   }
 
   /// Keep provider relevance as a prior, then balance affinity and variety.

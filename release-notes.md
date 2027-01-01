@@ -1,3 +1,4 @@
-- Screens now show a loading preview of songs while they load, instead of a blank space or "Nothing here yet".
-- Closing the app while music is paused now closes the player fully, so the song no longer starts playing by itself.
-- After closing the player from the notification, Play continues the song where it stopped.
+- Home now has "Made for you": Quick Picks, songs like the ones you play, artist mixes and Library songs by artists you like.
+- Library songs show their real cover and artist, and songs without a cover get their own colourful one.
+- A Library song now continues with similar songs, and a song whose file was removed plays from JioSaavn.
+- Only the admin can delete songs, and a deleted song is removed everywhere.

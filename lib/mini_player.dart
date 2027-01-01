@@ -521,6 +521,7 @@ class _MiniPlayerFace extends StatelessWidget {
             child: _Thumb(
               icon: Icons.music_note_rounded,
               imageUrl: song.artworkUrl,
+              label: song.title,
               size: 44,
             ),
           ),

@@ -38,6 +38,7 @@ class Song {
     this.contentType = 'music',
     this.previewUrl = '',
     this.localFolder = '',
+    this.recordingId = '',
     this.publicId,
     this.storagePath,
     this.sizeBytes = 0,
@@ -45,6 +46,11 @@ class Song {
     this.createdAt,
   });
   final String id, title, kind, url, categoryId, ownerUid, ownerName;
+
+  /// The JioSaavn recording of a Library upload, found by matching its title
+  /// and length. It seeds radio and similar songs; playback stays on the
+  /// uploaded file.
+  final String recordingId;
 
   /// Categories the song is also listed in, besides its main [categoryId].
   /// Older app versions only know the main one.
@@ -111,6 +117,7 @@ class Song {
     String? contentType,
     String? previewUrl,
     String? localFolder,
+    String? recordingId,
     String? publicId,
     String? storagePath,
     int? sizeBytes,
@@ -137,6 +144,7 @@ class Song {
     contentType: contentType ?? this.contentType,
     previewUrl: previewUrl ?? this.previewUrl,
     localFolder: localFolder ?? this.localFolder,
+    recordingId: recordingId ?? this.recordingId,
     publicId: publicId ?? this.publicId,
     storagePath: storagePath ?? this.storagePath,
     sizeBytes: sizeBytes ?? this.sizeBytes,
@@ -165,6 +173,7 @@ class Song {
     'contentType': contentType,
     'previewUrl': previewUrl,
     'localFolder': localFolder,
+    if (recordingId.isNotEmpty) 'recordingId': recordingId,
     'storagePath': storagePath,
     'publicId': publicId,
     'sizeBytes': sizeBytes,
@@ -214,6 +223,7 @@ class Song {
       contentType: json['contentType'] as String? ?? 'music',
       previewUrl: json['previewUrl'] as String? ?? '',
       localFolder: json['localFolder'] as String? ?? '',
+      recordingId: json['recordingId'] as String? ?? '',
       storagePath: json['storagePath'] as String?,
       publicId: json['publicId'] as String?,
       sizeBytes: (json['sizeBytes'] as num?)?.toInt() ?? 0,
@@ -224,6 +234,9 @@ class Song {
     );
   }
 }
+
+/// One row of Home's "Made for you".
+typedef HomeMix = ({String title, String subtitle, List<Song> songs});
 
 enum UploadStatus { queued, uploading, done, skipped, failed, cancelled }
 

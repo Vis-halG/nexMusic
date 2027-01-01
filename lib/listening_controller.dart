@@ -170,6 +170,7 @@ extension MusicListeningActions on MusicController {
       },
       settings: () => personal.settings,
       canPlay: allowsSong,
+      repairSource: _repairUploadSource,
       onTrack: (song) {
         current = song;
         if (song.isProvider) _recordStreamSong(song);
@@ -214,8 +215,9 @@ extension MusicListeningActions on MusicController {
           return;
         }
         final seed = current, account = personal;
+        // A Library upload matched to JioSaavn continues like a JioSaavn song.
         if (seed == null ||
-            !seed.isProvider ||
+            (!seed.isProvider && seed.recordingId.isEmpty) ||
             account.settings.downloadedOnly) {
           return;
         }

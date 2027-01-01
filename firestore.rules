@@ -33,10 +33,12 @@ service cloud.firestore {
     function isOwner(userId) {
       return signedIn() && request.auth.uid == userId;
     }
+    function isAdmin() {
+      return signedIn() && request.auth.token.email_verified == true &&
+        request.auth.token.email == 'vishalgupta25980@gmail.com';
+    }
     function canManage(ownerUid) {
-      return signedIn() && (request.auth.uid == ownerUid ||
-        (request.auth.token.email_verified == true &&
-         request.auth.token.email == 'vishalgupta25980@gmail.com'));
+      return signedIn() && (request.auth.uid == ownerUid || isAdmin());
     }
 
     // Shared activity contains public song metadata and aggregate counts only.
@@ -89,14 +91,27 @@ service cloud.firestore {
     // can read it. Its uploader or the app owner can manage entries. Entries are
     // soft-deleted so other phones can sync the removal without re-reading the
     // whole catalogue.
+    // Optional details from the song's JioSaavn recording: they feed taste,
+    // radio and covers. A cover may only come from JioSaavn or Cloudinary.
+    function validSongDetails(data) {
+      return (!('artist' in data) || (data.artist is string && data.artist.size() <= 160))
+        && (!('language' in data) || (data.language is string && data.language.size() <= 40))
+        && (!('recordingId' in data) || (data.recordingId is string && data.recordingId.matches('^[A-Za-z0-9_-]{0,40}$')))
+        && (!('artworkUrl' in data) || (data.artworkUrl is string && data.artworkUrl.size() <= 500
+          && (data.artworkUrl == ''
+            || data.artworkUrl.matches('https://[a-z0-9.-]+[.]saavncdn[.]com/.+')
+            || data.artworkUrl.matches('https://res[.]cloudinary[.]com/.+'))));
+    }
+
     match /songs/{songId} {
       allow read: if signedIn();
       allow create: if signedIn()
         && request.resource.data.keys().hasOnly([
           'title', 'kind', 'categoryId', 'categoryIds', 'url', 'publicId',
           'sizeBytes', 'durationMs', 'ownerUid', 'ownerName', 'createdAt', 'contentHash',
-          'updatedAt', 'deleted'
+          'updatedAt', 'deleted', 'artist', 'language', 'recordingId', 'artworkUrl'
         ])
+        && validSongDetails(request.resource.data)
         && request.resource.data.ownerUid == request.auth.uid
         && validTitle(request.resource.data.title)
         && request.resource.data.kind == 'audio'
@@ -125,12 +140,15 @@ service cloud.firestore {
         && request.resource.data.deleted == false;
       allow update: if canManage(resource.data.ownerUid)
         && (request.resource.data.kind == 'audio' || request.resource.data.deleted == true)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'categoryId', 'categoryIds', 'deleted', 'updatedAt'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'categoryId', 'categoryIds', 'deleted', 'updatedAt', 'artist', 'language', 'recordingId', 'artworkUrl'])
+        && validSongDetails(request.resource.data)
         && validTitle(request.resource.data.title)
         && categoryExists(request.resource.data.categoryId)
         && validCategoryList(request.resource.data)
         && request.resource.data.deleted is bool
         && (resource.data.deleted != true || request.resource.data.deleted == true)
+        // Only the administrator deletes songs, for everyone.
+        && (request.resource.data.deleted == false || resource.data.deleted == true || isAdmin())
         && request.resource.data.updatedAt == request.time;
       allow delete: if false;
     }

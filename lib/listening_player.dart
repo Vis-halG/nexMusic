@@ -7,6 +7,10 @@ import 'music_data.dart';
 
 typedef MusicSourceResolver = Future<AudioSource> Function(Song song);
 
+/// What [ListeningPlayer.repairSource] found for a song whose audio failed
+/// to load: nothing to do, another source to resolve, or a file that is gone.
+enum SourceRepair { none, replaced, missing }
+
 /// A player tuned for quick track changes. Playback starts once one second
 /// is buffered instead of ExoPlayer's default 2.5 seconds. Android sends the
 /// provider request headers itself rather than streaming every byte through
@@ -37,6 +41,7 @@ class ListeningPlayer extends ChangeNotifier {
     this.onQueueEnd,
     this.onAudioSession,
     this.canPlay,
+    this.repairSource,
     AudioPlayer Function()? standbyPlayerFactory,
   }) : _createStandbyPlayer =
            standbyPlayerFactory ??
@@ -58,6 +63,13 @@ class ListeningPlayer extends ChangeNotifier {
   final Future<void> Function()? onQueueEnd;
   final void Function(int)? onAudioSession;
   final bool Function(Song)? canPlay;
+
+  /// Asked once when a song's audio fails to load. [SourceRepair.replaced]
+  /// resolves the song again and retries within the same switch.
+  final Future<SourceRepair> Function(Song song)? repairSource;
+
+  /// Songs whose last load failed because their file is gone.
+  final _missing = <String>{};
   bool _allowed(Song song) => canPlay?.call(song) ?? true;
   final ListeningQueue queue = ListeningQueue();
   final ValueNotifier<Duration> position = ValueNotifier(Duration.zero);
@@ -426,9 +438,21 @@ class ListeningPlayer extends ChangeNotifier {
           await _player.seek(initialPosition, index: preparedIndex);
         } else {
           await _player.pause();
-          await _player.setAudioSources([
-            source,
-          ], initialPosition: initialPosition);
+          try {
+            await _player.setAudioSources([
+              source,
+            ], initialPosition: initialPosition);
+          } on PlayerInterruptedException {
+            rethrow;
+          } catch (_) {
+            // Retried here, not by calling play again, so the switch keeps
+            // its generation and queue snapshot.
+            final repaired = current() ? await _repairedSource(song) : null;
+            if (repaired == null || !current()) rethrow;
+            await _player.setAudioSources([
+              repaired,
+            ], initialPosition: initialPosition);
+          }
         }
         if (!current()) return false;
         await _player.setLoopMode(
@@ -462,9 +486,12 @@ class ListeningPlayer extends ChangeNotifier {
     } catch (_) {
       if (generation == _generation && !_disposed) {
         await _restoreAfterFailedSwitch(generation, previousQueue);
+        final missing = _missing.remove(song.id);
         if (isCurrent?.call() ?? true) {
           onError(
-            'This track could not play. Check the connection or local file, then retry.',
+            missing
+                ? 'This song\'s file was removed from the Library, and it was not found on JioSaavn.'
+                : 'This track could not play. Check the connection or local file, then retry.',
           );
         }
       }
@@ -477,6 +504,24 @@ class ListeningPlayer extends ChangeNotifier {
         _advanceIfCompleted();
       }
     }
+  }
+
+  /// Another source for [song] after its audio failed to load, when
+  /// [repairSource] finds one.
+  Future<AudioSource?> _repairedSource(Song song) async {
+    final repair = repairSource;
+    if (repair == null) return null;
+    SourceRepair result;
+    try {
+      result = await repair(song);
+    } catch (_) {
+      return null;
+    }
+    if (result == SourceRepair.missing) _missing.add(song.id);
+    if (result != SourceRepair.replaced || _disposed) return null;
+    _sources.remove(song.id);
+    _resolving.remove(song.id);
+    return _source(song);
   }
 
   Future<void> _restoreAfterFailedSwitch(

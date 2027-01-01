@@ -132,9 +132,20 @@ test('a song can list several categories, its main one included',async () => {
   await assertSucceeds(setDoc(doc(alice,'songFingerprints/'+'f'.repeat(64)), {songId:'retry',ownerUid:'alice',updatedAt:serverTimestamp()}));
   await assertSucceeds(setDoc(doc(alice,'songs/retry'),song({contentHash:'f'.repeat(64)})));
   await assertFails(setDoc(doc(alice,'songs/cancelled'),song({contentHash:'f'.repeat(64)})));
+
+  // Details of the matched JioSaavn recording: the uploader may add them,
+  // others may not, and a cover must come from JioSaavn or Cloudinary.
+  const details = {artist:'A.R. Rahman',language:'hindi',recordingId:'mB4sJKrB',artworkUrl:'https://c.saavncdn.com/274/Rockstar-500x500.jpg'};
+  await assertSucceeds(updateDoc(doc(alice,'songs/old'),{...details,updatedAt:serverTimestamp()}));
+  await assertFails(updateDoc(doc(bob,'songs/both'),{...details,updatedAt:serverTimestamp()}));
+  await assertFails(updateDoc(doc(alice,'songs/both'),{artworkUrl:'https://tracker.example.com/pixel.gif',updatedAt:serverTimestamp()}));
+  await assertFails(updateDoc(doc(alice,'songs/both'),{artworkUrl:'http://c.saavncdn.com/a.jpg',updatedAt:serverTimestamp()}));
+  await assertFails(updateDoc(doc(alice,'songs/both'),{recordingId:'bad id!',updatedAt:serverTimestamp()}));
+  await assertFails(updateDoc(doc(alice,'songs/both'),{artist:'x'.repeat(161),updatedAt:serverTimestamp()}));
+  await assertSucceeds(setDoc(doc(alice,'songs/detailed'),song(details)));
 });
 
-test('public Library accepts audio only, and legacy videos can be deleted but never restored', async () => {
+test('public Library accepts audio only, and only the administrator deletes songs, for good', async () => {
   const song = {title:'Track',kind:'audio',categoryId:'pop',url:'https://res.cloudinary.com/demo/a.mp3',publicId:'a',sizeBytes:1000,durationMs:0,ownerUid:'alice',ownerName:'Alice',createdAt:serverTimestamp(),updatedAt:serverTimestamp(),deleted:false};
   await env.withSecurityRulesDisabled(async context => {
     const admin = context.firestore();
@@ -146,6 +157,15 @@ test('public Library accepts audio only, and legacy videos can be deleted but ne
   await setDoc(doc(alice,'songFingerprints/'+'b'.repeat(64)), {songId:'video',ownerUid:'alice',updatedAt:serverTimestamp()});
   await assertSucceeds(setDoc(doc(alice,'songs/audio'),{...song,contentHash:'a'.repeat(64)}));
   await assertFails(setDoc(doc(alice,'songs/video'),{...song,kind:'video',contentHash:'b'.repeat(64)}));
-  await assertSucceeds(updateDoc(doc(alice,'songs/legacy-video'),{deleted:true,updatedAt:serverTimestamp()}));
+  // The uploader may still rename a song, but not delete it.
+  await assertSucceeds(updateDoc(doc(alice,'songs/audio'),{title:'Renamed',updatedAt:serverTimestamp()}));
+  await assertFails(updateDoc(doc(alice,'songs/audio'),{deleted:true,updatedAt:serverTimestamp()}));
+  await assertFails(updateDoc(doc(alice,'songs/legacy-video'),{deleted:true,updatedAt:serverTimestamp()}));
+  const owner = env.authenticatedContext('owner-admin',{email:'vishalgupta25980@gmail.com',email_verified:true}).firestore();
+  const unverified = env.authenticatedContext('impostor',{email:'vishalgupta25980@gmail.com',email_verified:false}).firestore();
+  await assertFails(updateDoc(doc(unverified,'songs/audio'),{deleted:true,updatedAt:serverTimestamp()}));
+  await assertSucceeds(updateDoc(doc(owner,'songs/audio'),{deleted:true,updatedAt:serverTimestamp()}));
+  await assertSucceeds(updateDoc(doc(owner,'songs/legacy-video'),{deleted:true,updatedAt:serverTimestamp()}));
   await assertFails(updateDoc(doc(alice,'songs/legacy-video'),{deleted:false,updatedAt:serverTimestamp()}));
+  await assertFails(updateDoc(doc(owner,'songs/audio'),{deleted:false,updatedAt:serverTimestamp()}));
 });

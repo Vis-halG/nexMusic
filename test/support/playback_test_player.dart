@@ -7,6 +7,9 @@ class PlaybackTestPlayer extends Fake implements AudioPlayer {
   final _states = StreamController<PlayerState>.broadcast();
   final _errors = StreamController<PlayerException>.broadcast(sync: true);
   final List<AudioSource> sources = [];
+
+  /// Links that fail to load, like a file deleted from its server.
+  final Set<Uri> brokenUris = {};
   final List<double> volumes = [];
   bool isPlaying = false;
   Duration lastSeek = Duration.zero;
@@ -78,6 +81,12 @@ class PlaybackTestPlayer extends Fake implements AudioPlayer {
     ShuffleOrder? shuffleOrder,
   }) async {
     sourceLoads++;
+    if (audioSources.any(
+      (source) => source is UriAudioSource && brokenUris.contains(source.uri),
+    )) {
+      state = ProcessingState.idle;
+      throw PlayerException(404, 'Response code: 404', 0);
+    }
     _index = initialIndex ?? 0;
     sources
       ..clear()

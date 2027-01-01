@@ -173,13 +173,17 @@ class MusicDiscovery {
           final songs = await _cached(
             'radio:${provider.id}:${seed.id}:$limit',
             () async {
-              var sourceId = seed.sourceId;
-              if (seed.providerId != provider.id) {
+              // A Library upload carries its matched recording; anything
+              // else is looked up by title, artist and length.
+              var sourceId = seed.providerId == provider.id
+                  ? seed.sourceId
+                  : seed.recordingId;
+              if (sourceId.isEmpty && seed.providerId != provider.id) {
                 final matches = await provider.searchSongs(
-                  '${seed.title} ${seed.artist}'.trim(),
+                  '${seed.title.replaceAll(' - ', ' ')} ${seed.artist}'.trim(),
                   limit: 5,
                 );
-                final match = matchMusicSeed(seed, matches);
+                final match = matchUploadedSong(seed, matches);
                 if (match == null) return <Song>[];
                 sourceId = match.sourceId;
               }

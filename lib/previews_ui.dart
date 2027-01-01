@@ -129,6 +129,7 @@ class _MusicPreviewsScreenState extends State<MusicPreviewsScreen> {
                                   .min(box.maxWidth - 48, box.maxHeight * 0.45)
                                   .clamp(80, 320),
                               imageUrl: song.artworkUrl,
+                              label: song.title,
                             ),
                             const SizedBox(height: 24),
                             Text(

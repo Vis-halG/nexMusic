@@ -267,7 +267,11 @@ Widget _discoveryTile(
     return ListTile(
       selected: selection?.contains(song) ?? false,
       selectedTileColor: NexMusic.violet.withValues(alpha: 0.12),
-      leading: _Thumb(icon: Icons.music_note, imageUrl: song.artworkUrl),
+      leading: _Thumb(
+        icon: Icons.music_note,
+        imageUrl: song.artworkUrl,
+        label: song.title,
+      ),
       title: Text(song.title, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: Text(song.artist),
       onTap: () => _openSong(context, song, queue: tracks),

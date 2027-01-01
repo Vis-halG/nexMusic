@@ -82,6 +82,7 @@ class NotificationPlayerSettingsScreen extends StatelessWidget {
                             size: 48,
                             icon: Icons.music_note_rounded,
                             imageUrl: song?.artworkUrl ?? '',
+                            label: song?.title ?? '',
                           ),
                         ),
                         const SizedBox(width: 14),

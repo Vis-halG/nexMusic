@@ -867,9 +867,14 @@ class MusicController extends ChangeNotifier {
       return song.contentType == 'podcast' ? 'Podcast' : 'Audiobook';
     }
     if (!song.isProvider) {
-      return song.categoryIds.isEmpty
+      final categories = song.categoryIds.isEmpty
           ? categoryName(song.categoryId)
           : song.categoryIds.map(categoryName).join(', ');
+      // Uploads keep the artist in the title; a separate credit adds it.
+      return song.artist.isEmpty ||
+              song.title.toLowerCase().contains(song.artist.toLowerCase())
+          ? categories
+          : '${song.artist} · $categories';
     }
     return [
       song.artist,
@@ -1027,6 +1032,11 @@ class MusicController extends ChangeNotifier {
       !song.isProvider &&
       !song.isPrivate &&
       (ownsSong(song) || isOwnerAdmin);
+
+  /// Only the administrator deletes Library songs, which removes them for
+  /// everyone. The Firestore rules and the cleanup Worker check the same.
+  bool canDeleteSong(Song song) =>
+      !song.isLocal && !song.isProvider && !song.isPrivate && isOwnerAdmin;
   bool canManageCategory(MusicCategory category) =>
       ownsCategory(category) || isOwnerAdmin;
   bool isLiked(Song song) => liked.contains(song.id);
@@ -1070,9 +1080,10 @@ class MusicController extends ChangeNotifier {
       throw StateError('The private library has been removed.');
     }
     final local = playableUrl(song);
-    if (!song.isProvider ||
-        local.startsWith('file:') ||
-        (!downloading && local.isNotEmpty)) {
+    if (local.startsWith('file:')) return local;
+    final replacement = _missingUploads[song.id];
+    if (replacement == null &&
+        (!song.isProvider || (!downloading && local.isNotEmpty))) {
       return local;
     }
     var qualityKey = downloading ? 'downloadQuality' : 'wifiQuality';
@@ -1085,8 +1096,8 @@ class MusicController extends ChangeNotifier {
         }
       } catch (_) {}
     }
-    var source = song;
-    if (isRetiredYouTubeSong(song)) {
+    var source = replacement ?? song;
+    if (isRetiredYouTubeSong(source)) {
       source =
           await _jioSaavnMatchFor(song) ??
           (throw StateError(
@@ -1107,19 +1118,127 @@ class MusicController extends ChangeNotifier {
 
   final Map<String, Song> _jioSaavnMatches = {};
 
+  /// JioSaavn covers, the only outside images the Firestore rules accept.
+  static final _jioSaavnCover = RegExp(r'^https://[a-z0-9.-]+\.saavncdn\.com/');
+
   /// The JioSaavn recording of a song saved from the retired YouTube
-  /// providers, so old likes, playlists and history keep playing.
+  /// providers, or of a Library upload whose file is gone, so old likes,
+  /// playlists and history keep playing.
   Future<Song?> _jioSaavnMatchFor(Song song) async {
     final cached = _jioSaavnMatches[song.id];
     if (cached != null) return cached;
+    if (song.recordingId.isNotEmpty) {
+      // Matched before, by the uploader's phone or the Library backfill.
+      return _jioSaavnMatches[song.id] = Song(
+        id: 'provider:jiosaavn:${song.recordingId}',
+        title: song.title,
+        artist: song.artist,
+        kind: 'audio',
+        url: '',
+        categoryId: 'provider:jiosaavn',
+        providerId: 'jiosaavn',
+        sourceId: song.recordingId,
+        language: song.language,
+        artworkUrl: song.artworkUrl,
+        durationMs: song.durationMs,
+      );
+    }
     final jioSaavn = _providerById('jiosaavn');
     if (jioSaavn == null) return null;
-    final match = matchMusicSeed(
+    final match = matchUploadedSong(
       song,
-      await jioSaavn.searchSongs('${song.title} ${song.artist}'.trim()),
+      await jioSaavn.searchSongs(
+        '${song.title.replaceAll(' - ', ' ')} ${song.artist}'.trim(),
+      ),
     );
     if (match != null) _jioSaavnMatches[song.id] = match;
     return match;
+  }
+
+  /// Gives a new upload the artist, language, cover and JioSaavn recording
+  /// of the song it matches, so it counts towards taste, seeds radio and
+  /// shows its real cover for everyone. Without a match, the artist read
+  /// from the file is kept. The Library works without these details.
+  Future<void> _addSongDetails(Song song, {String artistHint = ''}) async {
+    final firestore = _firestore;
+    if (firestore == null) return;
+    String clip(String value, int max) =>
+        value.length > max ? value.substring(0, max) : value;
+    try {
+      final match = await _jioSaavnMatchFor(
+        artistHint.isEmpty ? song : song.copyWith(artist: artistHint),
+      );
+      final details = <String, Object>{
+        if (match != null) ...{
+          'artist': clip(match.artist, 160),
+          'language': clip(match.language, 40),
+          'recordingId': match.sourceId,
+          if (_jioSaavnCover.hasMatch(match.artworkUrl))
+            'artworkUrl': match.artworkUrl,
+        } else if (artistHint.isNotEmpty)
+          'artist': clip(artistHint, 160),
+      };
+      if (details.isEmpty) return;
+      await firestore.collection('songs').doc(song.id).update({
+        ...details,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    } catch (error) {
+      debugPrint('Song details were not added: $error');
+    }
+  }
+
+  /// Library uploads whose Cloudinary file is gone, with the JioSaavn
+  /// recording that plays in their place, or null when none was found.
+  final Map<String, Song?> _missingUploads = {};
+
+  /// The HTTP status of an uploaded file, or null when it cannot be reached.
+  @visibleForTesting
+  Future<int?> Function(Uri uri) uploadFileStatus = _httpStatus;
+
+  static Future<int?> _httpStatus(Uri uri) async {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 10);
+    try {
+      final response = await (await client.headUrl(
+        uri,
+      )).close().timeout(const Duration(seconds: 15));
+      await response.drain<void>();
+      return response.statusCode;
+    } catch (_) {
+      return null;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Called once when a song's audio fails to load. A Library upload whose
+  /// file was removed from Cloudinary plays its JioSaavn recording instead;
+  /// a network error is left to the usual message.
+  Future<SourceRepair> _repairUploadSource(Song song) async {
+    if (song.isProvider || song.isLocal) return SourceRepair.none;
+    if (_missingUploads.containsKey(song.id)) {
+      // A replacement that fails too is an ordinary playback error.
+      return _missingUploads[song.id] == null
+          ? SourceRepair.missing
+          : SourceRepair.none;
+    }
+    final url = playableUrl(song);
+    final uri = Uri.tryParse(url);
+    if (uri == null || !uri.isScheme('https')) return SourceRepair.none;
+    final status = await uploadFileStatus(uri);
+    if (status != HttpStatus.notFound && status != HttpStatus.gone) {
+      return SourceRepair.none;
+    }
+    final Song? match;
+    try {
+      match = await _jioSaavnMatchFor(song);
+    } catch (_) {
+      // JioSaavn unreachable: try again on the next play.
+      return SourceRepair.none;
+    }
+    _missingUploads[song.id] = match;
+    return match == null ? SourceRepair.missing : SourceRepair.replaced;
   }
 
   Map<String, String> playbackHeadersFor(Song song) =>
@@ -1487,18 +1606,51 @@ class MusicController extends ChangeNotifier {
     Song song, {
     int limit = 25,
     Set<String> excludeIds = const {},
+    MusicTaste? taste,
   }) async {
     final account = personal;
-    final taste = recommendationTaste();
+    taste ??= recommendationTaste();
     final tracks = await discovery.radio(song, limit: math.max(24, limit * 2));
     if (account != personal) return [];
-    return taste.rank(
+    final ranked = taste.rank(
       tracks,
       accepts: personal.accepts,
       seed: song,
       excludeIds: excludeIds,
       limit: limit,
     );
+    // Library uploads by the same artists join the radio, one in three.
+    final mates = librarySongsByArtists(
+      musicArtists(song.artist),
+      exclude: {song.id, ...excludeIds},
+      limit: limit ~/ 3,
+    );
+    final mixed = <Song>[];
+    var next = 0;
+    for (var i = 0; i < ranked.length; i++) {
+      mixed.add(ranked[i]);
+      if (i.isOdd && next < mates.length) mixed.add(mates[next++]);
+    }
+    mixed.addAll(mates.skip(next));
+    return withoutRepeatedRecordings(mixed).take(limit).toList();
+  }
+
+  /// Library uploads credited to any of [artists], most recent first.
+  List<Song> librarySongsByArtists(
+    Set<String> artists, {
+    Set<String> exclude = const {},
+    int limit = 20,
+  }) {
+    if (artists.isEmpty || limit <= 0) return [];
+    return visibleSongs(songs)
+        .where(
+          (song) =>
+              !exclude.contains(song.id) &&
+              personal.accepts(song) &&
+              musicArtists(song.artist).intersection(artists).isNotEmpty,
+        )
+        .take(limit)
+        .toList();
   }
 
   /// Plays [song] and loads JioSaavn recommendations into the queue. The
@@ -1623,12 +1775,131 @@ class MusicController extends ChangeNotifier {
     return tracks;
   }
 
+  /// Home's "Made for you" rows for the signed-in account; empty until
+  /// [loadMadeForYou] has built them for it.
+  List<HomeMix> get madeForYou =>
+      identical(_madeForYouAccount, personal) ? _madeForYou : const [];
+  List<HomeMix> _madeForYou = const [];
+  Object? _madeForYouAccount;
+  DateTime? _madeForYouAt;
+  int _madeForYouRequest = 0;
+  bool madeForYouLoading = false;
+
+  /// Builds Home's personal rows from this listener's taste: picks, Library
+  /// uploads by favourite artists, songs like the ones played most, artist
+  /// mixes and recent plays. Rows stay for half an hour unless [force]d.
+  Future<void> loadMadeForYou({bool force = false}) async {
+    final account = personal;
+    final fresh =
+        identical(_madeForYouAccount, account) &&
+        _madeForYouAt != null &&
+        DateTime.now().difference(_madeForYouAt!) < const Duration(minutes: 30);
+    if (!force && (fresh || madeForYouLoading)) return;
+    final request = ++_madeForYouRequest;
+    madeForYouLoading = true;
+    notifyListeners();
+    Future<List<Song>> safely(Future<List<Song>> Function() load) async {
+      try {
+        return await load();
+      } catch (_) {
+        return const [];
+      }
+    }
+
+    try {
+      final taste = recommendationTaste();
+      final hidden = {
+        for (final artist in account.hiddenArtists) normalizeMusicText(artist),
+      };
+      final seeds = taste.seeds(accepts: account.accepts, limit: 2);
+      final artists = taste
+          .favouriteArtists(limit: 4)
+          .where((artist) => !hidden.contains(normalizeMusicText(artist)))
+          .take(2)
+          .toList();
+      final results = await Future.wait([
+        safely(() => fetchQuickPicks(limit: 20, taste: taste)),
+        for (final seed in seeds)
+          safely(
+            () => fetchRadioForSong(
+              seed,
+              limit: 15,
+              taste: taste,
+              excludeIds: {seed.id},
+            ),
+          ),
+        for (final artist in artists) safely(() => _artistMix(artist, taste)),
+      ]);
+      if (request != _madeForYouRequest || account != personal) return;
+      final recent = visibleSongs(recentSongs).take(15).toList();
+      final fromLibrary = taste.rank(
+        visibleSongs(songs).where(taste.likesArtistOf),
+        accepts: account.accepts,
+        excludeIds: {for (final song in recent) song.id},
+        limit: 20,
+      );
+      _madeForYou = [
+        (
+          title: 'Quick Picks',
+          subtitle: 'Based on what you play',
+          songs: results.first,
+        ),
+        (
+          title: 'From your Library',
+          subtitle: 'Uploads by artists you like',
+          songs: fromLibrary,
+        ),
+        for (var i = 0; i < seeds.length; i++)
+          (
+            title: 'Because you listened to ${seeds[i].title}',
+            subtitle: 'Songs like it',
+            songs: results[1 + i],
+          ),
+        for (var i = 0; i < artists.length; i++)
+          (
+            title: '${artists[i]} Mix',
+            subtitle: 'An artist you play often',
+            songs: results[1 + seeds.length + i],
+          ),
+        (title: 'Jump back in', subtitle: 'Recently played', songs: recent),
+      ].where((mix) => mix.songs.length >= 3).toList();
+      _madeForYouAccount = account;
+      _madeForYouAt = DateTime.now();
+    } finally {
+      if (request == _madeForYouRequest) {
+        madeForYouLoading = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// An artist's JioSaavn songs ranked for this listener, with their Library
+  /// uploads mixed in.
+  Future<List<Song>> _artistMix(String artist, MusicTaste taste) async {
+    final credited = musicArtists(artist);
+    final found = await discovery.browse(query: artist, limit: 30);
+    final online = taste.rank(
+      found.songs.where(
+        (song) => musicArtists(song.artist).intersection(credited).isNotEmpty,
+      ),
+      accepts: personal.accepts,
+      limit: 16,
+    );
+    final uploads = librarySongsByArtists(credited, limit: 8);
+    return withoutRepeatedRecordings(
+      mergeMusicResults([online, uploads]),
+    ).take(20).toList();
+  }
+
   /// Familiar favourites alongside discoveries from several distinct seeds.
-  Future<List<Song>> fetchQuickPicks({int limit = 20}) async {
+  Future<List<Song>> fetchQuickPicks({
+    int limit = 20,
+    MusicTaste? taste,
+  }) async {
     if (limit <= 0) return [];
     final account = personal;
-    final taste = recommendationTaste();
-    final tracks = await fetchPersonalizedStream(limit: limit);
+    taste ??= recommendationTaste();
+    final tracks = await fetchPersonalizedStream(limit: limit, taste: taste);
     if (account != personal) return [];
     final seeds = await discovery.recommendationSeeds(
       taste,
@@ -1779,6 +2050,7 @@ class MusicController extends ChangeNotifier {
   void _applySongChanges(QuerySnapshot<Map<String, dynamic>> snapshot) {
     if (snapshot.docChanges.isEmpty && catalogLoaded) return;
     final byId = {for (final song in songs) song.id: song};
+    final gone = <String>{};
     for (final change in snapshot.docChanges) {
       final doc = change.doc;
       final row = doc.data();
@@ -1786,6 +2058,7 @@ class MusicController extends ChangeNotifier {
         // Songs are soft-deleted, so this only happens when a document is
         // removed by hand in the Firebase console.
         byId.remove(doc.id);
+        gone.add(doc.id);
         continue;
       }
       final updatedAt = row['updatedAt'];
@@ -1797,6 +2070,7 @@ class MusicController extends ChangeNotifier {
       }
       if (row['deleted'] == true) {
         byId.remove(doc.id);
+        gone.add(doc.id);
       } else {
         byId[doc.id] = _songFromRow(doc.id, row);
       }
@@ -1805,6 +2079,24 @@ class MusicController extends ChangeNotifier {
     catalogLoaded = true;
     notifyListeners();
     _scheduleCatalogSave();
+    unawaited(forgetDeletedSongs(gone));
+  }
+
+  /// Songs the administrator deleted on another phone leave this one's
+  /// likes, recents, queue and playlists too. Only songs still listed here
+  /// are touched, so old deletions seen on a first sync cost nothing.
+  @visibleForTesting
+  Future<void> forgetDeletedSongs(Set<String> ids) async {
+    if (ids.isEmpty) return;
+    final listed = {
+      ...liked,
+      ...recentSongIds,
+      ...playback.queue.tracks.map((song) => song.id),
+      ...library.entries.map((entry) => entry.song.id),
+      for (final playlist in personal.playlists)
+        ...playlist.tracks.map((song) => song.id),
+    };
+    await _forgetSongs(ids.where(listed.contains).toSet());
   }
 
   void _stopCatalog() {
@@ -2016,6 +2308,12 @@ class MusicController extends ChangeNotifier {
       return false;
     }
     final onlyHere = songsOnlyIn(category);
+    if (onlyHere.isNotEmpty && !isOwnerAdmin) {
+      announce(
+        'Only the administrator can delete songs. Move them to another category first.',
+      );
+      return false;
+    }
     final elsewhere = songs
         .where(
           (song) =>
@@ -2112,8 +2410,8 @@ class MusicController extends ChangeNotifier {
     });
   }
 
-  /// Forgets deleted songs on this phone: the list, queue, downloads, likes
-  /// and recents. Stops playback when one of them is playing.
+  /// Forgets deleted songs on this phone: the list, queue, likes, recents and
+  /// the playlists it may edit. Stops playback when one of them is playing.
   Future<void> _forgetSongs(Set<String> ids) async {
     if (ids.isEmpty) return;
     if (ids.contains(playback.queue.currentId)) {
@@ -2124,6 +2422,16 @@ class MusicController extends ChangeNotifier {
     for (final id in ids) {
       playback.queue.remove(id);
       // Keep completed device downloads available after catalogue removal.
+    }
+    final editor = uid ?? 'guest';
+    for (final playlist in personal.playlists) {
+      if (!playlist.canEdit(editor) ||
+          !playlist.tracks.any((s) => ids.contains(s.id))) {
+        continue;
+      }
+      playlist
+        ..tracks = playlist.tracks.where((s) => !ids.contains(s.id)).toList()
+        ..updatedAt = DateTime.now().millisecondsSinceEpoch;
     }
     personal.changed();
     await playback.queueChanged();
@@ -2638,6 +2946,9 @@ class MusicController extends ChangeNotifier {
       final saved = songs.firstWhere((song) => song.id == reference.id);
       if (item.artist.isNotEmpty) setSongArtist(saved, item.artist);
       unawaited(_nameOnCloudinary([saved]));
+      if (saved.recordingId.isEmpty) {
+        unawaited(_addSongDetails(saved, artistHint: item.artist));
+      }
       _uploadRecovery.clear(reset: true);
       discardPicked(item);
     } catch (error) {
@@ -3096,8 +3407,8 @@ class MusicController extends ChangeNotifier {
       notifyListeners();
       return false;
     }
-    if (!canManageSong(song)) {
-      announce('Only the uploader or administrator can delete this song.');
+    if (!canDeleteSong(song)) {
+      announce('Only the administrator can delete songs.');
       return false;
     }
     try {
@@ -3302,6 +3613,9 @@ class MusicController extends ChangeNotifier {
       ownerUid: row['ownerUid'] as String? ?? '',
       ownerName: row['ownerName'] as String? ?? '',
       artist: row['artist'] as String? ?? '',
+      language: row['language'] as String? ?? '',
+      recordingId: row['recordingId'] as String? ?? '',
+      artworkUrl: row['artworkUrl'] as String? ?? '',
       publicId: row['publicId'] as String?,
       sizeBytes: (row['sizeBytes'] as num?)?.toInt() ?? 0,
       durationMs: (row['durationMs'] as num?)?.toInt() ?? 0,

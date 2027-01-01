@@ -845,18 +845,100 @@ class _ChoicePicker extends StatelessWidget {
   );
 }
 
+/// The cover of a song without artwork: a gradient and the initials of its
+/// title, so songs look different from each other and the same every time.
+class _GeneratedCover extends StatelessWidget {
+  const _GeneratedCover({required this.title});
+  final String title;
+
+  static const _palettes = [
+    [Color(0xFF7C3AED), Color(0xFF2563EB)],
+    [Color(0xFFDB2777), Color(0xFF7C3AED)],
+    [Color(0xFFEA580C), Color(0xFFDB2777)],
+    [Color(0xFF059669), Color(0xFF0891B2)],
+    [Color(0xFF0891B2), Color(0xFF4F46E5)],
+    [Color(0xFFB45309), Color(0xFFEA580C)],
+    [Color(0xFF4F46E5), Color(0xFF9333EA)],
+    [Color(0xFFBE123C), Color(0xFFEA580C)],
+    [Color(0xFF0F766E), Color(0xFF4D7C0F)],
+    [Color(0xFF6D28D9), Color(0xFFDB2777)],
+  ];
+
+  /// FNV-1a, stable across launches unlike [String.hashCode].
+  static int _hash(String text) {
+    var hash = 0x811c9dc5;
+    for (final unit in text.codeUnits) {
+      hash = ((hash ^ unit) * 0x01000193) & 0xffffffff;
+    }
+    return hash;
+  }
+
+  /// Up to two initials from the song name, leaving out the artists an
+  /// upload keeps after " - ".
+  static String initials(String title) {
+    final words = title
+        .split(' - ')
+        .first
+        .split(RegExp(r'[\s_(),.\[\]"“”]+'))
+        .where((word) => word.isNotEmpty)
+        .toList();
+    if (words.isEmpty) return '♪';
+    String first(String word) => String.fromCharCode(word.runes.first);
+    return [
+      first(words.first),
+      if (words.length > 1) first(words[1]),
+    ].join().toUpperCase();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = _palettes[_hash(title.toLowerCase()) % _palettes.length];
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: colors,
+        ),
+      ),
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final side = math.min(box.maxWidth, box.maxHeight);
+          return Center(
+            child: Text(
+              initials(title),
+              maxLines: 1,
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: side.isFinite ? side * 0.34 : 16,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.5,
+                shadows: const [Shadow(color: Colors.black26, blurRadius: 6)],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
 class _Thumb extends StatelessWidget {
   const _Thumb({
     required this.icon,
     this.active = false,
     this.size = 44,
     this.imageUrl = '',
+    this.label = '',
     this.gapless = false,
   });
   final IconData icon;
   final bool active;
   final double size;
   final String imageUrl;
+
+  /// The song title, drawn as a generated cover when there is no artwork.
+  final String label;
 
   /// Keeps the previous cover until the next one has decoded, instead of an
   /// empty frame, when the same thumb switches songs.
@@ -872,11 +954,14 @@ class _Thumb extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final fallback = Icon(
-      icon,
-      size: size * 0.46,
-      color: active ? NexMusic.violet : scheme.onSurfaceVariant,
-    );
+    // The playing song keeps its icon, which shows that it plays.
+    final Widget fallback = label.isNotEmpty && !active
+        ? _GeneratedCover(title: label)
+        : Icon(
+            icon,
+            size: size * 0.46,
+            color: active ? NexMusic.violet : scheme.onSurfaceVariant,
+          );
     return Container(
       width: size,
       height: size,
@@ -1899,9 +1984,10 @@ class _SpotifySongCard extends StatelessWidget {
                       ? Image.network(
                           song.artworkUrl,
                           fit: BoxFit.cover,
-                          errorBuilder: (_, _, _) => _fallback(scheme),
+                          errorBuilder: (_, _, _) =>
+                              _GeneratedCover(title: song.title),
                         )
-                      : _fallback(scheme),
+                      : _GeneratedCover(title: song.title),
                 ),
               ),
               Positioned(
@@ -1994,28 +2080,6 @@ class _SpotifySongCard extends StatelessWidget {
       },
     );
   }
-
-  Widget _fallback(ColorScheme scheme) {
-    return Container(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            NexMusic.violet.withValues(alpha: 0.35),
-            scheme.surfaceContainerHighest,
-          ],
-        ),
-      ),
-      child: Center(
-        child: Icon(
-          Icons.music_note_rounded,
-          size: 38,
-          color: NexMusic.violet.withValues(alpha: 0.7),
-        ),
-      ),
-    );
-  }
 }
 
 class _SpotifyQuickTile extends StatelessWidget {
@@ -2091,6 +2155,7 @@ class _SpotifyQuickTile extends StatelessWidget {
 
 class _SpotifySection extends StatelessWidget {
   const _SpotifySection({
+    super.key,
     required this.title,
     this.subtitle,
     required this.songs,
@@ -2212,6 +2277,7 @@ class _SpotifyHomeViewState extends State<_SpotifyHomeView> {
       if (music.providerSongs.isEmpty && !music.providerLoading) {
         music.loadDiscoveryHome();
       }
+      unawaited(music.loadMadeForYou());
     });
   }
 
@@ -2227,6 +2293,7 @@ class _SpotifyHomeViewState extends State<_SpotifyHomeView> {
           await Future.wait([
             music.refreshCatalog(),
             music.loadDiscoveryHome(),
+            music.loadMadeForYou(force: true),
           ]);
         }),
         SliverToBoxAdapter(
@@ -2424,6 +2491,23 @@ class _SpotifyHomeViewState extends State<_SpotifyHomeView> {
               ),
             ),
           ),
+
+          // MADE FOR YOU: rows built from this listener's own taste, above
+          // the rows every listener shares.
+          if (music.madeForYou.isEmpty && music.madeForYouLoading)
+            const SliverToBoxAdapter(
+              child: Column(children: [_CardsSkeleton(), _CardsSkeleton()]),
+            )
+          else
+            for (final mix in music.madeForYou)
+              SliverToBoxAdapter(
+                child: _SpotifySection(
+                  key: ValueKey('mix-${mix.title}'),
+                  title: mix.title,
+                  subtitle: mix.subtitle,
+                  songs: mix.songs,
+                ),
+              ),
 
           // SECTIONS: history and likes mixed across JioSaavn, YouTube
           // and the shared catalogue.
@@ -3409,17 +3493,10 @@ class _QuickPickTile extends StatelessWidget {
                     ? Image.network(
                         song.artworkUrl,
                         fit: BoxFit.cover,
-                        errorBuilder: (_, _, _) => const Icon(
-                          Icons.music_note_rounded,
-                          color: NexMusic.violet,
-                          size: 20,
-                        ),
+                        errorBuilder: (_, _, _) =>
+                            _GeneratedCover(title: song.title),
                       )
-                    : const Icon(
-                        Icons.music_note_rounded,
-                        color: NexMusic.violet,
-                        size: 20,
-                      ),
+                    : _GeneratedCover(title: song.title),
               ),
             ),
             const SizedBox(width: 10),
@@ -4033,6 +4110,7 @@ class SongTile extends StatelessWidget {
       leading: _Thumb(
         active: tile.active,
         imageUrl: song.artworkUrl,
+        label: song.title,
         icon: tile.active && tile.playing
             ? Icons.graphic_eq_rounded
             : Icons.music_note_rounded,
@@ -4151,7 +4229,7 @@ Future<void> _songActions(BuildContext context, Song song) {
             }
           },
         ),
-      if (music.canManageSong(song)) ...[
+      if (music.canManageSong(song))
         ListTile(
           leading: const Icon(Icons.edit_outlined),
           title: const Text('Edit or move'),
@@ -4161,6 +4239,8 @@ Future<void> _songActions(BuildContext context, Song song) {
             _push(context, SongEditorScreen(song: song));
           },
         ),
+      // Deleting removes the song, its file and its record for everyone.
+      if (music.canDeleteSong(song))
         ListTile(
           leading: const Icon(Icons.delete_outline_rounded),
           title: const Text('Delete'),
@@ -4169,13 +4249,13 @@ Future<void> _songActions(BuildContext context, Song song) {
             final confirmed = await _confirm(
               context,
               title: 'Delete "${song.title}"?',
-              body: 'It will be removed for everyone.',
+              body:
+                  'It will be removed for everyone, together with its file. This cannot be undone.',
               action: 'Delete',
             );
             if (confirmed) await music.deleteSong(song);
           },
         ),
-      ],
     ],
   );
 }
@@ -4231,6 +4311,12 @@ Future<void> _deleteCategory(
   final music = context.read<MusicController>();
   // Songs also in other categories stay there; only the rest are deleted.
   final count = music.songsOnlyIn(category).length;
+  if (count > 0 && !music.isOwnerAdmin) {
+    music.announce(
+      'Only the administrator can delete songs. Move them to another category first.',
+    );
+    return;
+  }
   final staying = music.songsIn(category.id).length - count;
   final songs = '$count song${count == 1 ? '' : 's'}';
   final stay = staying == 0
@@ -6019,6 +6105,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
                                         icon: Icons.music_note_rounded,
                                         size: art,
                                         imageUrl: (_artSong ?? song).artworkUrl,
+                                        label: (_artSong ?? song).title,
                                         // A swipe slides the cover out; the
                                         // old one must not slide back in.
                                         gapless: _artSong == null,
