@@ -171,6 +171,10 @@ class NexAudioHandler extends BaseAudioHandler with SeekHandler {
   Future<void> Function(String)? onPlayMediaId;
   Future<List<MediaItem>> Function(String)? onBrowse;
 
+  /// Whether music plays as the listener sees it, set by the controller. A
+  /// song change in progress counts as playing.
+  bool Function()? isPlaying;
+
   /// Set by the controller so the notification buttons follow the app queue.
   Future<void> Function()? onNext, onPrevious;
   Future<void> Function()? onLike, onShuffle, onRepeat;
@@ -271,6 +275,16 @@ class NexAudioHandler extends BaseAudioHandler with SeekHandler {
     }
     await super.stop();
     _broadcast();
+  }
+
+  /// nexMusic swiped away from recent apps. Music that is playing keeps
+  /// playing in the background. Paused music closes the player for good:
+  /// otherwise its session stays alive with the app closed, and the end of a
+  /// call, another app's sound or a Bluetooth connection could start the song
+  /// again on its own.
+  @override
+  Future<void> onTaskRemoved() async {
+    if (!(isPlaying?.call() ?? player.playing)) await stop();
   }
 
   @override

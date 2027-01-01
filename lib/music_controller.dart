@@ -595,6 +595,11 @@ class MusicController extends ChangeNotifier {
       loading = false,
       shuffle = false,
       repeat = false;
+
+  /// Whether a signed-in account's shared Library is still arriving, so
+  /// screens show skeleton rows instead of saying there are no songs. Guests
+  /// have no Library to wait for.
+  bool get libraryLoading => signedIn && !catalogLoaded;
   String? notice;
   String? browserPillOne, browserPillTwo;
 

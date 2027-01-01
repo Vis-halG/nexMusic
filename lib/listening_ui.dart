@@ -736,29 +736,33 @@ class _PlaylistAddScreenState extends State<PlaylistAddScreen> {
               },
             ),
           ),
-          _LoadingSlot(active: busy, height: 24),
           Expanded(
-            child: ListView.builder(
-              itemCount: visible.length,
-              itemBuilder: (_, i) {
-                final song = visible[i];
-                final added =
-                    playlist?.tracks.any((s) => s.id == song.id) ?? false;
-                return ListTile(
-                  title: Text(song.title),
-                  subtitle: Text(song.artist),
-                  trailing: IconButton(
-                    tooltip: added ? 'Added' : 'Add song',
-                    icon: Icon(added ? Icons.check : Icons.add),
-                    onPressed: added || playlist == null
-                        ? null
-                        : () => _featureTask(context, () async {
-                            music.personal.addToPlaylist(playlist, song);
-                          }),
+            // New search results replace the list, so they load as rows.
+            child: busy
+                ? const _SkeletonArea(
+                    child: _SongRowsSkeleton(count: 10, thumb: false),
+                  )
+                : ListView.builder(
+                    itemCount: visible.length,
+                    itemBuilder: (_, i) {
+                      final song = visible[i];
+                      final added =
+                          playlist?.tracks.any((s) => s.id == song.id) ?? false;
+                      return ListTile(
+                        title: Text(song.title),
+                        subtitle: Text(song.artist),
+                        trailing: IconButton(
+                          tooltip: added ? 'Added' : 'Add song',
+                          icon: Icon(added ? Icons.check : Icons.add),
+                          onPressed: added || playlist == null
+                              ? null
+                              : () => _featureTask(context, () async {
+                                  music.personal.addToPlaylist(playlist, song);
+                                }),
+                        ),
+                      );
+                    },
                   ),
-                );
-              },
-            ),
           ),
         ],
       ),
@@ -974,7 +978,7 @@ class _MusicLyricsScreenState extends State<MusicLyricsScreen> {
         ],
       ),
       body: busy
-          ? const Center(child: _LoadingDots())
+          ? const _LyricsSkeleton()
           : error != null
           ? Center(
               child: Padding(

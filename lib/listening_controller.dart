@@ -246,6 +246,7 @@ extension MusicListeningActions on MusicController {
     _restoreQueue();
     _audioHandler
       ?..onPlay = playback.resume
+      ..isPlaying = (() => playback.willPlay)
       ..onLike = () async {
         final song = current;
         if (song != null) toggleLike(song);
@@ -500,6 +501,7 @@ extension MusicListeningActions on MusicController {
       playback.restoredPosition = saved is Map
           ? Duration(milliseconds: (saved['positionMs'] as num? ?? 0).toInt())
           : Duration.zero;
+      playback.restoredSongId = playback.queue.currentId;
       playback.position.value = playback.restoredPosition;
     } catch (_) {}
     queue = List.of(playback.queue.tracks);

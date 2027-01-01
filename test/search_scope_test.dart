@@ -123,6 +123,107 @@ void main() {
     await _finish(tester, music);
   });
 
+  testWidgets('online results load as skeleton rows, then the songs', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    final provider = _SearchProvider([]);
+    final reply = provider.pending['Match'] = Completer<List<Song>>();
+    final music = await _music(provider);
+    await _show(tester, music, home: const SearchScreen());
+    await tester.enterText(find.byType(TextField), 'Match');
+    await tester.pump(const Duration(milliseconds: 510));
+    expect(find.bySemanticsLabel('Loading'), findsOneWidget);
+    expect(find.byType(ShaderMask), findsOneWidget);
+    expect(_shownSongs(tester), isEmpty);
+    reply.complete([_song('online', online: true)]);
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('Loading'), findsNothing);
+    expect(_shownSongs(tester), ['online']);
+    semantics.dispose();
+    await _finish(tester, music);
+  });
+
+  testWidgets('Library lists load as skeleton rows, never as empty', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    final music = await _music(_SearchProvider([]))..catalogLoaded = false;
+    tester.view.physicalSize = const Size(440, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: music,
+        child: MaterialApp(
+          theme: NexMusic.theme(Brightness.light),
+          home: SongListScreen(
+            title: 'Uploads',
+            emptyText: 'No uploads yet.',
+            select: (m) => m.songs,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.bySemanticsLabel('Loading'), findsOneWidget);
+    expect(find.text('Nothing here yet'), findsNothing);
+
+    music
+      ..songs = [_song('upload')]
+      ..catalogLoaded = true
+      ..announce('Library ready');
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('Loading'), findsNothing);
+    expect(_shownSongs(tester), ['upload']);
+
+    // A guest has no shared Library to wait for.
+    music
+      ..signedIn = false
+      ..catalogLoaded = false
+      ..songs = const []
+      ..announce('Signed out');
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('Loading'), findsNothing);
+    expect(find.text('Nothing here yet'), findsOneWidget);
+    semantics.dispose();
+    await _finish(tester, music);
+  });
+
+  testWidgets('skeletons hold still when animations are reduced', (
+    tester,
+  ) async {
+    final provider = _SearchProvider([]);
+    final reply = provider.pending['Match'] = Completer<List<Song>>();
+    final music = await _music(provider);
+    tester.view.physicalSize = const Size(440, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: music,
+        child: MaterialApp(
+          theme: NexMusic.theme(Brightness.dark),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(disableAnimations: true),
+            child: child!,
+          ),
+          home: const SearchScreen(),
+        ),
+      ),
+    );
+    await tester.enterText(find.byType(TextField), 'Match');
+    // Settles while still loading: no sweep keeps scheduling frames.
+    await tester.pumpAndSettle();
+    expect(find.byType(ShaderMask), findsNothing);
+    expect(_shownSongs(tester), isEmpty);
+    reply.complete([]);
+    await tester.pumpAndSettle();
+    await _finish(tester, music);
+  });
+
   testWidgets('a played search result is followed by similar songs', (
     tester,
   ) async {

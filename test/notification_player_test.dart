@@ -1,6 +1,7 @@
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:just_audio/just_audio.dart' show ProcessingState;
 import 'package:nex_music/listening_models.dart';
 import 'package:nex_music/main.dart';
 import 'package:nex_music/music_controller.dart';
@@ -19,9 +20,11 @@ const _track = Song(
   url: 'https://example.test/song.mp3',
 );
 
-Future<({MusicController music, NexAudioHandler handler})> _controller() async {
+Future<({MusicController music, NexAudioHandler handler})> _controller({
+  PlaybackTestPlayer? testPlayer,
+}) async {
   SharedPreferences.setMockInitialValues({});
-  final player = PlaybackTestPlayer();
+  final player = testPlayer ?? PlaybackTestPlayer();
   final handler = NexAudioHandler(player);
   final music = MusicController(
     await SharedPreferences.getInstance(),
@@ -36,6 +39,66 @@ Future<({MusicController music, NexAudioHandler handler})> _controller() async {
 }
 
 void main() {
+  test('swiping the app away closes paused music for good', () async {
+    final state = await _controller();
+    final music = state.music, handler = state.handler;
+    addTearDown(music.dispose);
+    final states = <AudioProcessingState>[];
+    final sub = handler.playbackState.listen(
+      (s) => states.add(s.processingState),
+    );
+    addTearDown(sub.cancel);
+    await music.pauseAudio();
+    await handler.onTaskRemoved();
+    // Idle stops the Android service and releases its media session, so no
+    // returning audio focus or Bluetooth button can start the song again.
+    expect(states, contains(AudioProcessingState.idle));
+    expect(music.playback.playing, false);
+  });
+
+  test('swiping the app away keeps playing music in the background', () async {
+    final state = await _controller();
+    final music = state.music, handler = state.handler;
+    addTearDown(music.dispose);
+    final states = <AudioProcessingState>[];
+    final sub = handler.playbackState.listen(
+      (s) => states.add(s.processingState),
+    );
+    addTearDown(sub.cancel);
+    await handler.onTaskRemoved();
+    expect(states, isNot(contains(AudioProcessingState.idle)));
+    expect(music.playback.playing, true);
+  });
+
+  test('play after Close continues the song where it stopped', () async {
+    final player = PlaybackTestPlayer();
+    final state = await _controller(testPlayer: player);
+    final music = state.music, handler = state.handler;
+    addTearDown(music.dispose);
+    await music.seek(const Duration(seconds: 42));
+    await handler.stop();
+    // A stopped player reloads its source on the next play.
+    player.state = ProcessingState.idle;
+    await handler.play();
+    expect(player.lastSeek, const Duration(seconds: 42));
+    expect(music.playback.playing, true);
+
+    // Another song never inherits that position.
+    const other = Song(
+      id: 'other-track',
+      title: 'Other song',
+      kind: 'audio',
+      url: 'https://example.test/other.mp3',
+    );
+    await music.seek(const Duration(seconds: 50));
+    await handler.stop();
+    music.playback.queue.replace([other], other);
+    player.state = ProcessingState.idle;
+    await handler.play();
+    expect(music.current?.id, other.id);
+    expect(player.lastSeek, Duration.zero);
+  });
+
   test(
     'all shortcut combinations keep transport controls and fit five action slots',
     () {

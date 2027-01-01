@@ -63,6 +63,7 @@ part 'music_browse_categories.dart';
 part 'notification_player_ui.dart';
 part 'song_languages_ui.dart';
 part 'upload_status_ui.dart';
+part 'skeleton_ui.dart';
 
 final musicNavigatorKey = GlobalKey<NavigatorState>();
 
@@ -2321,6 +2322,9 @@ class _SpotifyHomeViewState extends State<_SpotifyHomeView> {
             delegate: SliverChildBuilderDelegate(
               (context, index) {
                 final list = music.songsIn(_selectedCategory);
+                if (list.isEmpty && music.libraryLoading) {
+                  return const _SongRowsSkeleton(count: 8);
+                }
                 if (list.isEmpty) {
                   return const Padding(
                     padding: EdgeInsets.all(40),
@@ -2479,25 +2483,12 @@ class _SpotifyHomeViewState extends State<_SpotifyHomeView> {
 
           if (allSongs.isEmpty && onlineSongs.isEmpty)
             SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 48),
-                child: Center(
-                  child: music.providerLoading
-                      ? const Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            _LoadingDots(),
-                            SizedBox(height: 14),
-                            Text(
-                              'Loading music for you...',
-                              style: TextStyle(
-                                color: Colors.grey,
-                                fontSize: 13,
-                              ),
-                            ),
-                          ],
-                        )
-                      : Text(
+              child: music.providerLoading || music.libraryLoading
+                  ? const Column(children: [_CardsSkeleton(), _CardsSkeleton()])
+                  : Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 48),
+                      child: Center(
+                        child: Text(
                           'No songs available yet.\nExplore the Stream tab or upload songs.',
                           textAlign: TextAlign.center,
                           style: TextStyle(
@@ -2506,8 +2497,8 @@ class _SpotifyHomeViewState extends State<_SpotifyHomeView> {
                             height: 1.5,
                           ),
                         ),
-                ),
-              ),
+                      ),
+                    ),
             ),
 
           SliverToBoxAdapter(
@@ -2931,9 +2922,11 @@ class _SpotifyStreamViewState extends State<_SpotifyStreamView> {
                     ),
                   ),
                 if (_loading && tracks.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.all(48),
-                    child: Center(child: _LoadingDots()),
+                  _SongRowsSkeleton(
+                    count: 8,
+                    heading: true,
+                    round:
+                        _category == 'Artists' && _search.text.trim().isEmpty,
                   )
                 else ...[
                   if (showHome && picks.isNotEmpty) ...[
@@ -3038,7 +3031,11 @@ class _SpotifyStreamViewState extends State<_SpotifyStreamView> {
                     subtitle: 'Recommendations from JioSaavn',
                     songs: similar,
                   ),
-                if (_loadingMore || (_loading && tracks.isNotEmpty))
+                // The next page arrives as rows, so it loads as rows; a
+                // refresh of rows already shown keeps the quiet dots.
+                if (_loadingMore)
+                  const _SongRowsSkeleton(count: 3)
+                else if (_loading && tracks.isNotEmpty)
                   const Padding(
                     padding: EdgeInsets.all(24),
                     child: Center(child: _LoadingDots()),
@@ -3662,10 +3659,7 @@ class _SpotifyBrowseViewState extends State<_SpotifyBrowseView> {
                               ),
                             ),
                             if (loading)
-                              const Padding(
-                                padding: EdgeInsets.all(20),
-                                child: Center(child: _LoadingDots()),
-                              )
+                              const _SongRowsSkeleton(count: 5)
                             else if (onlineSongs.isEmpty)
                               Padding(
                                 padding: const EdgeInsets.fromLTRB(
@@ -3806,6 +3800,14 @@ class _SpotifyLibraryViewState extends State<_SpotifyLibraryView> {
     final picks = !widget.downloadsOnly && _chip == 'all' && query.isEmpty
         ? music.libraryQuickPicks
         : const <Song>[];
+    // Playlists and downloads live on this device; everything else fills in
+    // from the shared Library, which may still be arriving.
+    final waiting =
+        tracks.isEmpty &&
+        music.libraryLoading &&
+        !widget.downloadsOnly &&
+        playlist == null &&
+        _chip != 'downloads';
     final title = widget.downloadsOnly
         ? switch (_chip) {
             'liked' => 'Liked downloads',
@@ -3907,7 +3909,9 @@ class _SpotifyLibraryViewState extends State<_SpotifyLibraryView> {
               _feedHeading(
                 context,
                 query.isEmpty ? title : 'Search results',
-                '${tracks.length} ${tracks.length == 1 ? 'song' : 'songs'}',
+                waiting
+                    ? 'Loading songs…'
+                    : '${tracks.length} ${tracks.length == 1 ? 'song' : 'songs'}',
                 trailing: category != null
                     ? IconButton(
                         tooltip: 'Category options',
@@ -3923,7 +3927,12 @@ class _SpotifyLibraryViewState extends State<_SpotifyLibraryView> {
                       )
                     : null,
               ),
-              if (tracks.isEmpty)
+              if (waiting)
+                const _SongRowsSkeleton(
+                  key: ValueKey('library-loading'),
+                  count: 8,
+                )
+              else if (tracks.isEmpty)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
                   child: SizedBox(
@@ -6490,13 +6499,19 @@ class SongListScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final songs = context.select<MusicController, List<Song>>(
-      (music) => music.visibleSongs(select(music)),
-    );
+    final (:songs, :waiting) = context
+        .select<MusicController, ({List<Song> songs, bool waiting})>(
+          (music) => (
+            songs: music.visibleSongs(select(music)),
+            waiting: music.libraryLoading,
+          ),
+        );
     return _SongSelectionScaffold(
       songs: songs,
       appBar: AppBar(title: Text(title)),
-      body: songs.isEmpty
+      body: songs.isEmpty && waiting
+          ? const _SkeletonArea(child: _SongRowsSkeleton(count: 10))
+          : songs.isEmpty
           ? _EmptyState(
               icon: Icons.music_note_outlined,
               title: 'Nothing here yet',

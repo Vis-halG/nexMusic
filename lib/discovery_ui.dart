@@ -233,16 +233,22 @@ class _MusicDiscoveryScreenState extends State<MusicDiscoveryScreen> {
               ],
             ),
           ),
-          _LoadingSlot(active: busy, height: 40),
+          // A new mix replaces the list, so its rows load as rows.
           if (error != null)
             Padding(padding: const EdgeInsets.all(16), child: Text(error!)),
           Expanded(
-            child: ListView.builder(
-              padding: const EdgeInsets.only(bottom: 80),
-              itemCount: visible.length,
-              itemBuilder: (_, i) =>
-                  _discoveryTile(context, visible[i], visible, explain: true),
-            ),
+            child: busy
+                ? const _SkeletonArea(child: _SongRowsSkeleton(count: 10))
+                : ListView.builder(
+                    padding: const EdgeInsets.only(bottom: 80),
+                    itemCount: visible.length,
+                    itemBuilder: (_, i) => _discoveryTile(
+                      context,
+                      visible[i],
+                      visible,
+                      explain: true,
+                    ),
+                  ),
           ),
         ],
       ),
@@ -566,38 +572,47 @@ class _ArtistAlbumScreenState extends State<ArtistAlbumScreen> {
               ),
             ),
           Expanded(
-            child: ListView.builder(
-              key: const ValueKey('artist-tracks'),
-              padding: const EdgeInsets.only(bottom: 80),
-              itemCount: visible.length + 1,
-              findChildIndexCallback: (key) =>
-                  key is ValueKey<String> ? rowIndices[key.value] : null,
-              itemBuilder: (_, i) {
-                if (i < visible.length) {
-                  return KeyedSubtree(
-                    key: ValueKey('artist-track:${visible[i].id}'),
-                    child: _discoveryTile(context, visible[i], visible),
-                  );
-                }
-                // Keep the footer's extent when loading completes, avoiding
-                // a scroll correction while the listener is near the bottom.
-                return SizedBox(
-                  key: const ValueKey('artist-footer'),
-                  height: 56,
-                  child: error != null
-                      ? TextButton(
-                          onPressed: () => load(more: page > 0),
-                          child: Text(error!),
-                        )
-                      : busy
-                      ? const Center(
-                          key: ValueKey('artist-loading'),
-                          child: _LoadingDots(),
-                        )
-                      : null,
-                );
-              },
-            ),
+            // The first page loads as song rows; later pages use the quiet
+            // footer so the list never jumps while it is being read.
+            child: busy && visible.isEmpty && error == null
+                ? const _SkeletonArea(
+                    child: _SongRowsSkeleton(
+                      key: ValueKey('artist-loading'),
+                      count: 10,
+                    ),
+                  )
+                : ListView.builder(
+                    key: const ValueKey('artist-tracks'),
+                    padding: const EdgeInsets.only(bottom: 80),
+                    itemCount: visible.length + 1,
+                    findChildIndexCallback: (key) =>
+                        key is ValueKey<String> ? rowIndices[key.value] : null,
+                    itemBuilder: (_, i) {
+                      if (i < visible.length) {
+                        return KeyedSubtree(
+                          key: ValueKey('artist-track:${visible[i].id}'),
+                          child: _discoveryTile(context, visible[i], visible),
+                        );
+                      }
+                      // Keep the footer's extent when loading completes, avoiding
+                      // a scroll correction while the listener is near the bottom.
+                      return SizedBox(
+                        key: const ValueKey('artist-footer'),
+                        height: 56,
+                        child: error != null
+                            ? TextButton(
+                                onPressed: () => load(more: page > 0),
+                                child: Text(error!),
+                              )
+                            : busy
+                            ? const Center(
+                                key: ValueKey('artist-loading'),
+                                child: _LoadingDots(),
+                              )
+                            : null,
+                      );
+                    },
+                  ),
           ),
         ],
       ),

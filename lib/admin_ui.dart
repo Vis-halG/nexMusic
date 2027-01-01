@@ -241,7 +241,8 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
               ],
             ),
           ),
-          _LoadingSlot(active: _loading, height: 24),
+          // The first load shows rows; refreshing a shown list keeps the dots.
+          _LoadingSlot(active: _loading && users.isNotEmpty, height: 24),
           if (_error != null)
             Padding(padding: const EdgeInsets.all(16), child: Text(_error!)),
           Expanded(
@@ -262,7 +263,9 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
                               child: const Text('Load more users'),
                             ),
                           )
-                        : users.isEmpty && !_loading
+                        : users.isEmpty && _loading
+                        ? const _SongRowsSkeleton(count: 8, thumb: false)
+                        : users.isEmpty
                         ? const Padding(
                             padding: EdgeInsets.all(32),
                             child: Center(child: Text('No matching users.')),

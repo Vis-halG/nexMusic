@@ -436,23 +436,27 @@ class _RoomRequestScreenState extends State<RoomRequestScreen> {
             },
           ),
         ),
-        _LoadingSlot(active: busy, height: 24),
         Expanded(
-          child: ListView.builder(
-            itemCount: tracks.length,
-            itemBuilder: (_, i) => ListTile(
-              title: Text(tracks[i].title),
-              subtitle: Text(tracks[i].artist),
-              trailing: IconButton(
-                tooltip: 'Request',
-                icon: const Icon(Icons.add),
-                onPressed: () => _featureTask(context, () async {
-                  await widget.social.request(tracks[i]);
-                  if (context.mounted) Navigator.pop(context);
-                }),
-              ),
-            ),
-          ),
+          // New search results replace the list, so they load as rows.
+          child: busy
+              ? const _SkeletonArea(
+                  child: _SongRowsSkeleton(count: 10, thumb: false),
+                )
+              : ListView.builder(
+                  itemCount: tracks.length,
+                  itemBuilder: (_, i) => ListTile(
+                    title: Text(tracks[i].title),
+                    subtitle: Text(tracks[i].artist),
+                    trailing: IconButton(
+                      tooltip: 'Request',
+                      icon: const Icon(Icons.add),
+                      onPressed: () => _featureTask(context, () async {
+                        await widget.social.request(tracks[i]);
+                        if (context.mounted) Navigator.pop(context);
+                      }),
+                    ),
+                  ),
+                ),
         ),
       ],
     ),

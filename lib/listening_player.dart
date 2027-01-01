@@ -62,6 +62,10 @@ class ListeningPlayer extends ChangeNotifier {
   final ListeningQueue queue = ListeningQueue();
   final ValueNotifier<Duration> position = ValueNotifier(Duration.zero);
   Duration restoredPosition = Duration.zero;
+
+  /// The song [restoredPosition] belongs to; another song starts at zero.
+  /// Null applies the position to whichever song resumes.
+  String? restoredSongId;
   final List<StreamSubscription<dynamic>> _subs = [];
   Timer? _clock;
   DateTime? sleepAt;
@@ -711,7 +715,9 @@ class ListeningPlayer extends ChangeNotifier {
         _player.processingState == ProcessingState.completed) {
       await play(
         queue.current!,
-        initialPosition: _player.processingState == ProcessingState.completed
+        initialPosition:
+            _player.processingState == ProcessingState.completed ||
+                (restoredSongId != null && queue.currentId != restoredSongId)
             ? Duration.zero
             : restoredPosition,
       );
@@ -739,6 +745,12 @@ class ListeningPlayer extends ChangeNotifier {
 
   Future<void> stop() async {
     ++_generation;
+    // Play after a stop (notification Close, app swiped away) continues
+    // where the song was, not where it was when the app started.
+    if (queue.current != null) {
+      restoredPosition = _player.position;
+      restoredSongId = queue.currentId;
+    }
     _playRequested = false;
     _fading = false;
     _fadeProgress = 0;

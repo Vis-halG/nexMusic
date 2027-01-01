@@ -1,2 +1,3 @@
-- A song you play from search is now followed by similar songs, not the other search results.
-- Library uploads from search continue with songs from the same category.
+- Screens now show a loading preview of songs while they load, instead of a blank space or "Nothing here yet".
+- Closing the app while music is paused now closes the player fully, so the song no longer starts playing by itself.
+- After closing the player from the notification, Play continues the song where it stopped.
